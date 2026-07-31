@@ -1,0 +1,52 @@
+cff-version: 1.2.0
+message: "If you use this code or data, please cite the paper below."
+title: "TabPFN for meteorological wind speed and gust forecasting in the Brazilian semi-arid: a multi-horizon evaluation of a tabular foundation model against tuned baselines"
+type: software
+license: MIT
+repository-code: "https://github.com/arthcf/evaluating-tab-pfn-multihorizon-forecasting"
+authors:
+  - family-names: "Carvalho Fernandes"
+    given-names: "Arthur"
+    affiliation: "Federal University of Ceará, Brazil"
+    email: "arthurcarvalho@alu.ufc.br"
+  - family-names: "Rocha"
+    given-names: "Paulo A. C."
+    affiliation: "Federal University of Ceará, Brazil"
+  - family-names: "Andrade"
+    given-names: "Carla Freitas"
+    affiliation: "Federal University of Ceará, Brazil"
+  - family-names: "Moura de Oliveira"
+    given-names: "Mona Lisa"
+    affiliation: "State University of Ceará, Brazil"
+  - family-names: "Moura Carneiro"
+    given-names: "Francisco Olímpio"
+    affiliation: "University for International Integration of the Afro-Brazilian Lusophony (UNILAB), Brazil"
+  - family-names: "Van Griensven"
+    given-names: "Jesse"
+    affiliation: "University of Guelph, Canada"
+keywords:
+  - TabPFN
+  - foundation models
+  - wind speed forecasting
+  - wind gust forecasting
+  - tabular machine learning
+  - multi-horizon forecasting
+  - Brazilian semi-arid
+preferred-citation:
+  type: article
+  title: "TabPFN for meteorological wind speed and gust forecasting in the Brazilian semi-arid: a multi-horizon evaluation of a tabular foundation model against tuned baselines"
+  authors:
+    - family-names: "Carvalho Fernandes"
+      given-names: "Arthur"
+    - family-names: "Rocha"
+      given-names: "Paulo A. C."
+    - family-names: "Andrade"
+      given-names: "Carla Freitas"
+    - family-names: "Moura de Oliveira"
+      given-names: "Mona Lisa"
+    - family-names: "Moura Carneiro"
+      given-names: "Francisco Olímpio"
+    - family-names: "Van Griensven"
+      given-names: "Jesse"
+  year: 2026
+  notes: "Manuscript under review."

@@ -1,0 +1,25 @@
+# Exact environment that reproduces the results reported in the paper.
+# Python 3.12 is required.
+#
+#   python -m venv .venv && source .venv/bin/activate
+#   pip install -r requirements.txt
+#
+# These pins were verified by re-running the pipeline: the lag-window ablation
+# (Figure 5) reproduces bit-for-bit under this environment. Earlier library
+# versions produce different numbers, so do not relax these pins.
+
+numpy==2.4.3
+pandas==2.3.3
+scipy==1.17.1
+scikit-learn==1.6.1
+xgboost==3.2.0
+catboost==1.2.10
+matplotlib==3.10.8
+seaborn==0.13.2
+plotly==6.6.0
+shap==0.51.0
+requests==2.33.0
+
+# TabPFN-3 is used through the Prior Labs API, not locally.
+# Requires the API_KEY_TABPFN environment variable (see .env.example).
+tabpfn-client==0.2.8

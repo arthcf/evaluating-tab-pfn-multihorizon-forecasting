@@ -3,7 +3,8 @@
     python src/machine_learning/run_experiment.py --station A318
     python src/machine_learning/run_experiment.py --station all --models Persistence Climatology
 
-Results go to ``results/stations/<station>/<target>/``. Each model has its own
+Results go to ``results/stations/<station>/<target>/``, or to
+``results/paper_protocol/`` with ``--protocol paper`` (see experiment.py). Each model has its own
 prediction and run files, so models can be run separately without overwriting
 each other. TabPFN calls the Prior Labs cloud API and only runs when asked for.
 """
@@ -22,20 +23,23 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from extract.stations import STATIONS, load_station_data
 from machine_learning.experiment import (
+    CV_BLOCK,
+    CV_FOLDS,
     HORIZONS,
     PROJECT_ROOT,
+    PROTOCOLS,
     REFERENCE_MODELS,
     TABPFN,
     TARGETS,
-    TRAIN_RATIO,
     TUNED_MODELS,
     WINDOW_SIZE,
+    build_samples,
+    evaluate,
     load_tuned_params,
     metrics_from_predictions,
-    predict_horizon,
     predictions_frame,
     prepare_features,
-    split_horizon,
+    split_samples,
 )
 
 MODELS = [*REFERENCE_MODELS, *TUNED_MODELS, TABPFN]
@@ -47,13 +51,17 @@ def parse_args(argv=None):
     parser.add_argument("--station", nargs="+", required=True, choices=[*STATIONS, "all"])
     parser.add_argument("--target", nargs="+", default=list(TARGETS), choices=list(TARGETS))
     parser.add_argument("--models", nargs="+", default=[*REFERENCE_MODELS, *TUNED_MODELS], choices=MODELS)
-    parser.add_argument("--params-from", choices=list(STATIONS), help="reuse another station's hyperparameters")
+    parser.add_argument("--protocol", default="revised", choices=PROTOCOLS)
+    parser.add_argument("--no-validation", action="store_true", help="skip the blocked cross-validation")
     parser.add_argument("--no-masks", action="store_true", help="ignore data/stations/masks.csv")
     parser.add_argument("--tabpfn-model", help="model to request from the API; required with TabPFN")
-    parser.add_argument("--output-dir", default=os.path.join(PROJECT_ROOT, "results", "stations"))
+    parser.add_argument("--output-dir", help="default: results/stations or results/paper_protocol")
     args = parser.parse_args(argv)
     if TABPFN in args.models and not args.tabpfn_model:
         parser.error("TabPFN needs --tabpfn-model, otherwise the server chooses the version")
+    if args.output_dir is None:
+        folder = "stations" if args.protocol == "revised" else "paper_protocol"
+        args.output_dir = os.path.join(PROJECT_ROOT, "results", folder)
     if "all" in args.station:
         args.station = list(STATIONS)
     return args
@@ -66,12 +74,14 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-def run_model(station, target, model, splits_by_horizon, params, out_dir, run_info, tabpfn_model):
+def run_model(station, target, model, partitions, params, out_dir, run_info, args):
     """Run one model over all horizons, then write its predictions and run record."""
     frames, server_metadata = [], {}
-    for horizon, splits in splits_by_horizon.items():
-        predictions, metadata = predict_horizon(model, splits, target, params, tabpfn_model)
-        frames.append(predictions_frame(station, target, model, horizon, splits, predictions))
+    for horizon, (train, test) in partitions.items():
+        parts, metadata = evaluate(
+            model, train, test, target, args.protocol, params, args.tabpfn_model, validate=not args.no_validation
+        )
+        frames.append(predictions_frame(station, target, model, horizon, parts))
         if metadata:
             server_metadata[horizon] = metadata
     df = pd.concat(frames, ignore_index=True)
@@ -81,7 +91,7 @@ def run_model(station, target, model, splits_by_horizon, params, out_dir, run_in
         info["package"] = {PACKAGES[model]: version(PACKAGES[model])}
     if model == TABPFN:
         info["package"] = {"tabpfn-client": version("tabpfn-client")}
-        info["tabpfn_model_requested"] = tabpfn_model
+        info["tabpfn_model_requested"] = args.tabpfn_model
         info["tabpfn_server_metadata"] = server_metadata
 
     df.to_csv(os.path.join(out_dir, f"predictions_{model}.csv.gz"), index=False)
@@ -105,7 +115,7 @@ def main(argv=None):
 
     needs_params = [m for m in args.models if m in TUNED_MODELS]
     # Resolve hyperparameters first, so a missing file fails before any work
-    params = {s: load_tuned_params(args.params_from or s) if needs_params else None for s in args.station}
+    params = {s: load_tuned_params(s, args.protocol) if needs_params else None for s in args.station}
 
     if TABPFN in args.models:
         from tabpfn_client import set_access_token
@@ -120,7 +130,9 @@ def main(argv=None):
         raw, n_masked = load_station_data(station, apply_masks=not args.no_masks)
         for target in args.target:
             data = prepare_features(raw, target)
-            splits_by_horizon = {h: split_horizon(data, target, h) for h in HORIZONS}
+            partitions = {
+                h: split_samples(build_samples(data, target, h, args.protocol), args.protocol) for h in HORIZONS
+            }
             out_dir = os.path.join(args.output_dir, station, target)
             os.makedirs(out_dir, exist_ok=True)
 
@@ -129,30 +141,26 @@ def main(argv=None):
                 "target": target,
                 "run_at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
                 "git_commit": commit,
-                "params_from": (args.params_from or station) if needs_params else None,
-                "train_ratio": TRAIN_RATIO,
+                "protocol": args.protocol,
+                "validation": None
+                if args.protocol == "paper" or args.no_validation
+                else {"block": str(CV_BLOCK), "folds": CV_FOLDS},
                 "window_size": WINDOW_SIZE,
                 "masked_hours": n_masked,
                 "raw_rows": len(raw),
-                "horizons": {},
+                "horizons": {
+                    h: {
+                        "train_rows": len(train),
+                        "test_rows": len(test),
+                        "last_train_target": str(train.target_time.max()),
+                        "first_test_origin": str(test.origin.min()),
+                    }
+                    for h, (train, test) in partitions.items()
+                },
             }
-            for h, splits in splits_by_horizon.items():
-                late = {
-                    split: int((time.to_numpy() - origin.to_numpy() != pd.Timedelta(hours=h)).sum())
-                    for split, (_, _, origin, time) in splits.items()
-                }
-                run_info["horizons"][h] = {
-                    "train_rows": len(splits["treino"][0]),
-                    "test_rows": len(splits["teste"][0]),
-                    "first_test_origin": str(splits["teste"][2].iloc[0]),
-                    "misaligned_train_rows": late["treino"],
-                    "misaligned_test_rows": late["teste"],
-                }
 
             for model in args.models:
-                df = run_model(
-                    station, target, model, splits_by_horizon, params[station], out_dir, run_info, args.tabpfn_model
-                )
+                df = run_model(station, target, model, partitions, params[station], out_dir, run_info, args)
                 metrics = metrics_from_predictions(df)
                 # Written after each model, so a later failure loses nothing already done
                 update_metrics(os.path.join(out_dir, "metrics.csv"), metrics)

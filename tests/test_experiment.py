@@ -16,7 +16,20 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from extract.stations import STATIONS, load_station_data  # noqa: E402
 from machine_learning import run_experiment  # noqa: E402
-from machine_learning.experiment import TARGETS, TUNED_MODELS, predict_horizon, prepare_features, split_horizon  # noqa: E402
+from machine_learning.experiment import (  # noqa: E402
+    CV_FOLDS,
+    HORIZONS,
+    TARGETS,
+    TEST_START,
+    TUNED_MODELS,
+    WINDOW_SIZE,
+    Samples,
+    blocked_folds,
+    build_samples,
+    fit_predict,
+    prepare_features,
+    split_samples,
+)
 
 
 def quiet(func, *args, **kwargs):
@@ -44,30 +57,66 @@ class StationData(unittest.TestCase):
         self.assertTrue((raw.loc[added, "Vel. Vento (m/s)"] == 0).all())
 
 
-class ReferenceForecasts(unittest.TestCase):
-    def setUp(self):
-        raw, _ = quiet(load_station_data, "A318")
-        self.splits = split_horizon(quiet(prepare_features, raw, "ws"), "ws", 6)
+class RevisedProtocol(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Campos Novos has the most scattered gaps of the ten stations
+        cls.raw, _ = quiet(load_station_data, "A898")
+        cls.observed = cls.raw.set_index("Datetime")[TARGETS["ws"]]
+        cls.data = quiet(prepare_features, cls.raw, "ws")
+        cls.samples = {h: build_samples(cls.data, "ws", h) for h in HORIZONS}
+
+    def test_target_and_lags_are_at_the_exact_hours(self):
+        for h, s in self.samples.items():
+            self.assertTrue((s.target_time - s.origin == pd.Timedelta(hours=h)).all())
+            np.testing.assert_array_equal(s.y, self.observed.loc[s.target_time])
+            for lag in range(1, WINDOW_SIZE + 1):
+                past = self.observed.loc[s.origin - pd.Timedelta(hours=lag)]
+                np.testing.assert_array_equal(s.X[f"{TARGETS['ws']}_lag{lag}"], past)
+
+    def test_training_never_reaches_the_test_period(self):
+        for s in self.samples.values():
+            train, test = split_samples(s)
+            self.assertLess(train.target_time.max(), TEST_START)
+            self.assertGreaterEqual(test.origin.min(), TEST_START)
+
+    def test_blocked_folds_cover_training_once_without_overlap(self):
+        train, _ = split_samples(self.samples[12])
+        lag = pd.Timedelta(hours=WINDOW_SIZE)
+        held_out_count = np.zeros(len(train), dtype=int)
+        for fit, held_out in blocked_folds(train):
+            held_out_count += held_out
+            fitting, query = train.take(fit), train.take(held_out)
+            used = set()
+            for k in range(-WINDOW_SIZE, 13):
+                used.update(fitting.origin + pd.Timedelta(hours=k))
+            self.assertFalse(used & set(query.target_time))
+            self.assertFalse(used & set(query.origin - lag))
+            self.assertEqual(query.origin.dt.month.nunique(), 12)
+        self.assertTrue((held_out_count == 1).all())
+        self.assertEqual(CV_FOLDS, len(list(blocked_folds(train))))
 
     def test_persistence_repeats_the_value_at_the_origin(self):
-        raw, _ = quiet(load_station_data, "A318")
-        observed = raw.set_index("Datetime")[TARGETS["ws"]]
-        predictions, _ = predict_horizon("Persistence", self.splits, "ws")
-        origin = self.splits["teste"][2]
-        np.testing.assert_array_equal(predictions["teste"], observed.loc[origin].to_numpy())
+        train, test = split_samples(self.samples[6])
+        predictions, _ = fit_predict("Persistence", train, test, "ws")
+        np.testing.assert_array_equal(predictions, self.observed.loc[test.origin])
 
     def test_climatology_ignores_the_test_targets(self):
-        before, _ = predict_horizon("Climatology", self.splits, "ws")
-        X, y, origin, time = self.splits["teste"]
-        after, _ = predict_horizon("Climatology", {**self.splits, "teste": (X, y + 100, origin, time)}, "ws")
-        np.testing.assert_array_equal(before["teste"], after["teste"])
-        self.assertFalse(np.isnan(before["teste"]).any())
+        train, test = split_samples(self.samples[6])
+        before, _ = fit_predict("Climatology", train, test, "ws")
+        shifted = Samples(test.X, test.y + 100, test.origin, test.target_time)
+        after, _ = fit_predict("Climatology", train, shifted, "ws")
+        np.testing.assert_array_equal(before, after)
+        self.assertFalse(np.isnan(before).any())
 
 
 class Runner(unittest.TestCase):
     def test_mossoro_reproduces_the_published_benchmarks(self):
         with tempfile.TemporaryDirectory() as out:
-            quiet(run_experiment.main, ["--station", "A318", "--models", *TUNED_MODELS, "--output-dir", out])
+            quiet(
+                run_experiment.main,
+                ["--station", "A318", "--protocol", "paper", "--models", *TUNED_MODELS, "--output-dir", out],
+            )
             for target in TARGETS:
                 key = ["Horizonte", "Modelo"]
                 new = pd.read_csv(os.path.join(out, "A318", target, "metrics.csv")).set_index(key)

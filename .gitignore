@@ -32,6 +32,7 @@ final_results_*.csv
 
 # Per-timestamp predictions of run_experiment.py (~6 MB per station and target)
 results/stations/**/predictions_*.csv.gz
+results/paper_protocol/
 
 # OS files
 .DS_Store

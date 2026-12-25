@@ -5,7 +5,6 @@
 # Salva resultados em model_configs/tuned/
 # =====================================================
 
-import argparse
 import json
 import os
 import sys
@@ -28,8 +27,7 @@ for _ in range(2):
     PROJECT_ROOT = os.path.dirname(PROJECT_ROOT)
 
 sys.path.append(os.path.join(PROJECT_ROOT, "src"))
-from extract.stations import PAPER_STATION, STATIONS, load_station_data
-from machine_learning.experiment import tuned_params_path
+from extract._load_article_data import load_mossoro_data
 from machine_learning.preprocesser import (
     build_feature_pipeline,
     prepare_data_for_horizon,
@@ -41,13 +39,6 @@ from machine_learning.preprocesser import (
 # CONFIGURAÇÃO
 # =====================================================
 
-# parse_known_args: o script tambem roda celula a celula no Jupyter/VS Code
-_parser = argparse.ArgumentParser()
-_parser.add_argument("--station", default=PAPER_STATION, choices=list(STATIONS))
-_parser.add_argument("--no-masks", action="store_true")
-ARGS, _ = _parser.parse_known_args()
-STATION = ARGS.station
-
 HORIZON = 1
 TRAIN_RATIO = 0.5
 TARGET_COL = "Vel. Vento (m/s)"
@@ -55,9 +46,7 @@ CV_SPLITS = 3
 SCORING = "neg_root_mean_squared_error"
 FORCE_RERUN = False  # True para ignorar resultados existentes
 
-# A318 mantem os caminhos do artigo; as demais ficam em model_configs/stations/<codigo>/
-TUNED_PATH = tuned_params_path(STATION)
-TUNED_DIR = os.path.join(os.path.dirname(TUNED_PATH), "tuned")
+TUNED_DIR = os.path.join(PROJECT_ROOT, "model_configs", "tuned")
 
 MODELS = {
     "XGBoost": {
@@ -121,13 +110,13 @@ def grid_size(grid):
 # CARGA E PRÉ-PROCESSAMENTO
 # =====================================================
 
-df_station, _ = load_station_data(STATION, apply_masks=not ARGS.no_masks)
+df_mossoro = load_mossoro_data()
 
-wind_dir_rad = np.deg2rad(df_station["Dir. Vento (m/s)"])
-df_station["wind_sin_10m"] = np.sin(wind_dir_rad)
-df_station["wind_cos_10m"] = np.cos(wind_dir_rad)
+wind_dir_rad = np.deg2rad(df_mossoro["Dir. Vento (m/s)"])
+df_mossoro["wind_sin_10m"] = np.sin(wind_dir_rad)
+df_mossoro["wind_cos_10m"] = np.cos(wind_dir_rad)
 
-data = df_station.copy()
+data = df_mossoro.copy()
 if TARGET_COL == "Vel. Vento (m/s)":
     drop_columns = [
         "Raj. Vento (m/s)", "Dir. Vento (m/s)",
@@ -300,7 +289,7 @@ for model_name in MODELS:
         params = {**BASE_PARAMS.get(model_name, {}), **r["best_params"]}
         tuned_configs[model_name] = params
 
-out = TUNED_PATH
+out = os.path.join(PROJECT_ROOT, "model_configs", "models_tuned.json")
 with open(out, "w") as f:
     json.dump(tuned_configs, f, indent=2)
 print(f"Configs consolidadas → {out}")
@@ -313,7 +302,7 @@ print(f"Configs consolidadas → {out}")
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "tuning", STATION)
+PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "tuning")
 SAVE_HTML = True
 
 

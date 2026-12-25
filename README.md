@@ -161,35 +161,41 @@ Reads the CSVs from step 3 and writes `fig_rmse_r2_by_horizon` (Fig 1),
 `fig_scatter_raj` (Fig S1) to `results/figures/`, as PDF and 300 dpi PNG.
 Requires both targets from step 3 to be present.
 
-### 5. Other stations
+### 5. Ten stations, revised protocol
 
-`run_experiment.py` runs the same features, split and metrics for any station in
-`src/extract/stations.py`, and adds two reference forecasts: persistence and a
-month-by-hour climatology computed on the training period only.
+Steps 1 to 4 reproduce the paper's Mossoró results. The multi-station experiment
+covers the ten stations in `src/extract/stations.py`, with the same features and
+metrics, two reference forecasts (persistence and a month-by-hour climatology
+computed on the training year) and a revised protocol:
+
+| Item | Paper (`--protocol paper`) | Revised (default) |
+|---|---|---|
+| Target | value *h* rows ahead | value observed exactly *h* hours ahead |
+| Split | 50/50 by row count | test origins from 16 Aug 2024 00 UTC; training targets end before it |
+| Tuning | Mossoró only, scaler fitted before cross-validation | per station, scaler refitted in each fold |
+| Error on the training year | in-sample | 4-fold blocked cross-validation, 7-day blocks |
+
+Tuning still uses the paper's grids, at h = 1 on wind speed. The lag window is
+fixed at 3 for every station. In the blocked cross-validation, training rows
+whose lags or target overlap a held-out block are left out; `RMSE_gap` is the
+test RMSE minus the cross-validated RMSE.
 
 ```bash
-# Reference forecasts and the four benchmarks, both targets
-python src/machine_learning/run_experiment.py --station A318
+python src/machine_learning/tune_stations.py --station all
+python src/machine_learning/run_experiment.py --station all
 
-# Another station: tune it first, or reuse the Mossoró hyperparameters explicitly
-python src/machine_learning/_hyperparams_tuning.py --station A316
-python src/machine_learning/run_experiment.py --station A316
-python src/machine_learning/run_experiment.py --station A316 --params-from A318
-
-# TabPFN runs in the Prior Labs cloud, so it is opt-in and the model must be named
+# TabPFN runs in the Prior Labs cloud, so it is opt-in and the model must be named.
+# The cross-validation adds four predictions per horizon; --no-validation skips it.
 python src/machine_learning/run_experiment.py --station A318 --models TabPFN --tabpfn-model <name>
 ```
 
-Each run writes to `results/stations/<station>/<ws|raj>/`: `metrics.csv`,
+Results go to `results/stations/<station>/<ws|raj>/`: `metrics.csv`,
 `run_<model>.json` (versions, hyperparameters, row counts and, for TabPFN, the
 model requested and the metadata returned by the server) and
 `predictions_<model>.csv.gz`, one row per forecast. Predictions are not versioned.
 
-As in the paper, the target is the value *h* rows ahead, so after a gap in the
-series it is not exactly *h* hours ahead. `Tempo_alvo` in the predictions holds
-the actual target time, and the run file counts the affected rows.
-
-The published Mossoró benchmark metrics are checked by:
+The tests check the revised protocol and that `--protocol paper` still gives the
+published Mossoró benchmark metrics:
 
 ```bash
 python -m unittest discover tests

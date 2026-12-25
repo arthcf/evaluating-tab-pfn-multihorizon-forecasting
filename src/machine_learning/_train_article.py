@@ -143,7 +143,8 @@ def get_models():
         "CatBoost": CatBoostRegressor(**CATBOOST_PARAMS),
         "Ridge": Ridge(**RIDGE_PARAMS),
         "MLP-50": MLPRegressor(**MLP_PARAMS),
-        "TabPFN": TabPFNRegressor(),
+        # Versao explicita: o padrao da API passou a ser um modelo mais novo
+        "TabPFN": TabPFNRegressor(model_path="v3_default"),
     }
 
 

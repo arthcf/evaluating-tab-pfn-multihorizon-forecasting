@@ -29,6 +29,7 @@ from machine_learning.experiment import (  # noqa: E402
     fit_predict,
     prepare_features,
     split_samples,
+    tuned_params_path,
 )
 
 
@@ -127,41 +128,93 @@ class Runner(unittest.TestCase):
                 self.assertEqual(len(new), 16)
                 np.testing.assert_allclose(new.loc[paper.index, paper.columns], paper, atol=1e-6)
 
-    def test_tabpfn_is_opt_in_and_needs_a_named_model(self):
+    def test_tabpfn_is_opt_in(self):
         self.assertNotIn("TabPFN", run_experiment.parse_args(["--station", "A318"]).models)
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            run_experiment.parse_args(["--station", "A318", "--models", "TabPFN"])
 
-    def test_tabpfn_run_records_model_and_keeps_other_results(self):
+
+class TabPFNRunner(unittest.TestCase):
+    """Exercises the cloud path with a local stand-in for tabpfn_client."""
+
+    def setUp(self):
+        self.calls = calls = []
+        self.fail_after = fail_after = [None]
+
         class FakeRegressor:
-            def __init__(self, model_path):
-                self.model_path = model_path
+            def __init__(self, **settings):
+                self.settings = settings
 
             def fit(self, X, y):
                 self.mean = y.mean()
 
             def predict(self, X):
-                self.last_meta = {"served": self.model_path}
+                if fail_after[0] is not None and len(calls) >= fail_after[0]:
+                    raise RuntimeError("quota")
+                calls.append(self.settings)
+                self._last_meta = {"served": self.settings["model_path"]}
                 return np.full(len(X), self.mean)
 
-        fake = types.SimpleNamespace(TabPFNRegressor=FakeRegressor, set_access_token=lambda token: None)
-        with (
-            tempfile.TemporaryDirectory() as out,
+        self.quotes = quotes = []
+
+        def estimate_cost(X_train, X_test, **options):
+            quotes.append((len(X_train), len(X_test), options))
+            return types.SimpleNamespace(estimated_cost=10)
+
+        fake = types.SimpleNamespace(
+            TabPFNRegressor=FakeRegressor,
+            set_access_token=lambda token: None,
+            get_api_usage=lambda: "",
+            estimate_cost=estimate_cost,
+        )
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.out = folder.name
+        for patch in (
             mock.patch.dict(sys.modules, tabpfn_client=fake),
             mock.patch.dict(os.environ, API_KEY_TABPFN="secret-token"),
             mock.patch.object(run_experiment, "version", return_value="0"),
         ):
-            common = ["--station", "A318", "--target", "ws", "--output-dir", out]
-            quiet(run_experiment.main, [*common, "--models", "Persistence"])
-            quiet(run_experiment.main, [*common, "--models", "TabPFN", "--tabpfn-model", "some-model"])
-            folder = os.path.join(out, "A318", "ws")
-            with open(os.path.join(folder, "run_TabPFN.json")) as f:
-                text = f.read()
-            self.assertNotIn("secret-token", text)
-            self.assertEqual(json.loads(text)["tabpfn_model_requested"], "some-model")
-            self.assertEqual(json.loads(text)["tabpfn_server_metadata"]["1"]["teste"], {"served": "some-model"})
-            metrics = pd.read_csv(os.path.join(folder, "metrics.csv"))
-            self.assertEqual(set(metrics["Modelo"]), {"Persistence", "TabPFN"})
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_main(self, *extra):
+        quiet(run_experiment.main, ["--station", "A318", "--target", "ws", "--output-dir", self.out, *extra])
+
+    def test_run_pins_the_model_and_keeps_other_results(self):
+        self.run_main("--models", "Persistence")
+        self.run_main("--models", "TabPFN")
+        self.assertEqual(len(self.calls), 20)
+        self.assertTrue(all(c["model_path"] == "v3_default" and c["n_estimators"] == 8 for c in self.calls))
+        folder = os.path.join(self.out, "A318", "ws")
+        with open(os.path.join(folder, "run_TabPFN.json")) as f:
+            text = f.read()
+        self.assertNotIn("secret-token", text)
+        self.assertEqual(json.loads(text)["tabpfn_server_metadata"]["1"]["teste"], {"served": "v3_default"})
+        metrics = pd.read_csv(os.path.join(folder, "metrics.csv"))
+        self.assertEqual(set(metrics["Modelo"]), {"Persistence", "TabPFN"})
+
+    def test_interrupted_run_resumes_without_repeating_requests(self):
+        self.fail_after[0] = 7
+        with self.assertRaises(RuntimeError):
+            self.run_main("--models", "TabPFN")
+        self.fail_after[0] = None
+        self.run_main("--models", "TabPFN")
+        self.assertEqual(len(self.calls), 20)
+
+    def test_estimate_prices_the_same_requests_and_runs_none(self):
+        self.run_main("--models", "TabPFN", "--estimate-only")
+        self.assertEqual(len(self.quotes), 20)
+        self.assertEqual({q[2]["model_version"] for q in self.quotes}, {"v3"})
+        self.assertEqual(self.calls, [])
+        self.assertEqual(os.listdir(self.out), [])
+
+
+class FeatureSets(unittest.TestCase):
+    def test_hour_cos_only_adds_one_column(self):
+        raw, _ = quiet(load_station_data, "A318")
+        base = quiet(prepare_features, raw, "ws")
+        extended = quiet(prepare_features, raw, "ws", "hour_cos")
+        pd.testing.assert_frame_equal(extended.drop(columns="hour_cos"), base)
+        self.assertNotEqual(tuned_params_path("A318"), tuned_params_path("A318", features="hour_cos"))
 
 
 if __name__ == "__main__":

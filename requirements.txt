@@ -22,4 +22,4 @@ requests==2.33.0
 
 # TabPFN-3 is used through the Prior Labs API, not locally.
 # Requires the API_KEY_TABPFN environment variable (see .env.example).
-tabpfn-client==0.2.8
+tabpfn-client==0.11.6

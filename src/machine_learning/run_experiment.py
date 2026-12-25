@@ -6,7 +6,8 @@
 Results go to ``results/stations/<station>/<target>/``, or to
 ``results/paper_protocol/`` with ``--protocol paper`` (see experiment.py). Each model has its own
 prediction and run files, so models can be run separately without overwriting
-each other. TabPFN calls the Prior Labs cloud API and only runs when asked for.
+each other. TabPFN calls the Prior Labs cloud API and only runs when asked for:
+check the cost first with ``--models TabPFN --estimate-only``.
 """
 
 import argparse
@@ -17,6 +18,7 @@ import sys
 from datetime import UTC, datetime
 from importlib.metadata import version
 
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -25,11 +27,14 @@ from extract.stations import STATIONS, load_station_data
 from machine_learning.experiment import (
     CV_BLOCK,
     CV_FOLDS,
+    FEATURE_SETS,
     HORIZONS,
     PROJECT_ROOT,
     PROTOCOLS,
     REFERENCE_MODELS,
     TABPFN,
+    TABPFN_MODEL,
+    TABPFN_SETTINGS,
     TARGETS,
     TUNED_MODELS,
     WINDOW_SIZE,
@@ -40,6 +45,8 @@ from machine_learning.experiment import (
     predictions_frame,
     prepare_features,
     split_samples,
+    stations_folder,
+    tabpfn_request_sizes,
 )
 
 MODELS = [*REFERENCE_MODELS, *TUNED_MODELS, TABPFN]
@@ -52,15 +59,19 @@ def parse_args(argv=None):
     parser.add_argument("--target", nargs="+", default=list(TARGETS), choices=list(TARGETS))
     parser.add_argument("--models", nargs="+", default=[*REFERENCE_MODELS, *TUNED_MODELS], choices=MODELS)
     parser.add_argument("--protocol", default="revised", choices=PROTOCOLS)
+    parser.add_argument("--features", default="paper", choices=FEATURE_SETS)
     parser.add_argument("--no-validation", action="store_true", help="skip the blocked cross-validation")
     parser.add_argument("--no-masks", action="store_true", help="ignore data/stations/masks.csv")
-    parser.add_argument("--tabpfn-model", help="model to request from the API; required with TabPFN")
-    parser.add_argument("--output-dir", help="default: results/stations or results/paper_protocol")
+    parser.add_argument("--tabpfn-model", default=TABPFN_MODEL, help="model requested from the API (default: TabPFN-3)")
+    parser.add_argument("--estimate-only", action="store_true", help="price the TabPFN requests and stop")
+    parser.add_argument("--output-dir", help="default: a folder in results/ per protocol and feature set")
     args = parser.parse_args(argv)
-    if TABPFN in args.models and not args.tabpfn_model:
-        parser.error("TabPFN needs --tabpfn-model, otherwise the server chooses the version")
+    if args.estimate_only and args.models != [TABPFN]:
+        parser.error("--estimate-only needs --models TabPFN")
+    if args.features != "paper" and args.protocol == "paper":
+        parser.error("--protocol paper only has the paper's features")
     if args.output_dir is None:
-        folder = "stations" if args.protocol == "revised" else "paper_protocol"
+        folder = stations_folder(args.features) if args.protocol == "revised" else "paper_protocol"
         args.output_dir = os.path.join(PROJECT_ROOT, "results", folder)
     if "all" in args.station:
         args.station = list(STATIONS)
@@ -77,9 +88,18 @@ def git_commit():
 def run_model(station, target, model, partitions, params, out_dir, run_info, args):
     """Run one model over all horizons, then write its predictions and run record."""
     frames, server_metadata = [], {}
+    cache_dir = os.path.join(out_dir, "tabpfn_calls") if model == TABPFN else None
     for horizon, (train, test) in partitions.items():
         parts, metadata = evaluate(
-            model, train, test, target, args.protocol, params, args.tabpfn_model, validate=not args.no_validation
+            model,
+            train,
+            test,
+            target,
+            args.protocol,
+            params,
+            args.tabpfn_model,
+            validate=not args.no_validation,
+            cache_dir=cache_dir,
         )
         frames.append(predictions_frame(station, target, model, horizon, parts))
         if metadata:
@@ -91,6 +111,7 @@ def run_model(station, target, model, partitions, params, out_dir, run_info, arg
         info["package"] = {PACKAGES[model]: version(PACKAGES[model])}
     if model == TABPFN:
         info["package"] = {"tabpfn-client": version("tabpfn-client")}
+        info["hyperparameters"] = TABPFN_SETTINGS
         info["tabpfn_model_requested"] = args.tabpfn_model
         info["tabpfn_server_metadata"] = server_metadata
 
@@ -98,6 +119,22 @@ def run_model(station, target, model, partitions, params, out_dir, run_info, arg
     with open(os.path.join(out_dir, f"run_{model}.json"), "w") as f:
         json.dump(info, f, indent=2, ensure_ascii=False, default=str)
     return df
+
+
+def estimate_tabpfn(station, target, partitions, args):
+    """Print the tokens the API would charge. Only row and column counts are sent."""
+    from tabpfn_client import estimate_cost
+
+    version_name = args.tabpfn_model.removesuffix("_default")
+    totals = {}
+    for train, test in partitions.values():
+        for split, fit_rows, query_rows in tabpfn_request_sizes(train, test, args.protocol):
+            shape = [np.empty((rows, train.X.shape[1])) for rows in (fit_rows, query_rows)]
+            quote = estimate_cost(*shape, model_version=version_name, n_estimators=TABPFN_SETTINGS["n_estimators"])
+            requests, tokens = totals.get(split, (0, 0))
+            totals[split] = (requests + 1, tokens + quote.estimated_cost)
+    for split, (requests, tokens) in totals.items():
+        print(f"{station} {target} {split}: {requests} requests, {tokens:,} tokens")
 
 
 def update_metrics(path, new):
@@ -115,24 +152,30 @@ def main(argv=None):
 
     needs_params = [m for m in args.models if m in TUNED_MODELS]
     # Resolve hyperparameters first, so a missing file fails before any work
-    params = {s: load_tuned_params(s, args.protocol) if needs_params else None for s in args.station}
+    params = {s: load_tuned_params(s, args.protocol, args.features) if needs_params else None for s in args.station}
 
     if TABPFN in args.models:
-        from tabpfn_client import set_access_token
+        from tabpfn_client import get_api_usage, set_access_token
 
         token = os.getenv("API_KEY_TABPFN")
         if not token:
             sys.exit("API_KEY_TABPFN is not set")
         set_access_token(token)
+        if args.estimate_only:
+            print(get_api_usage())
 
     commit = git_commit()
     for station in args.station:
         raw, n_masked = load_station_data(station, apply_masks=not args.no_masks)
         for target in args.target:
-            data = prepare_features(raw, target)
+            data = prepare_features(raw, target, args.features)
             partitions = {
                 h: split_samples(build_samples(data, target, h, args.protocol), args.protocol) for h in HORIZONS
             }
+            if args.estimate_only:
+                estimate_tabpfn(station, target, partitions, args)
+                continue
+
             out_dir = os.path.join(args.output_dir, station, target)
             os.makedirs(out_dir, exist_ok=True)
 
@@ -142,6 +185,7 @@ def main(argv=None):
                 "run_at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
                 "git_commit": commit,
                 "protocol": args.protocol,
+                "features": args.features,
                 "validation": None
                 if args.protocol == "paper" or args.no_validation
                 else {"block": str(CV_BLOCK), "folds": CV_FOLDS},

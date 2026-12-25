@@ -31,7 +31,10 @@ plots/
 final_results_*.csv
 
 # Per-timestamp predictions of run_experiment.py (~6 MB per station and target)
-results/stations/**/predictions_*.csv.gz
+results/stations*/**/predictions_*.csv.gz
+
+# Stored answers of the TabPFN API, used to resume a run
+results/**/tabpfn_calls/
 results/paper_protocol/
 
 # OS files

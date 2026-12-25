@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from extract.stations import STATIONS, load_station_data
 from machine_learning.experiment import (
+    FEATURE_SETS,
     TEST_START,
     TUNED_MODELS,
     build_estimator,
@@ -103,6 +104,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--station", nargs="+", required=True, choices=[*STATIONS, "all"])
     parser.add_argument("--models", nargs="+", default=TUNED_MODELS, choices=TUNED_MODELS)
+    parser.add_argument("--features", default="paper", choices=FEATURE_SETS)
     parser.add_argument("--force", action="store_true", help="tune again even if results exist")
     args = parser.parse_args(argv)
 
@@ -110,7 +112,7 @@ def main(argv=None):
     os.environ["PYTHONWARNINGS"] = "ignore"  # inherited by the grid-search workers
 
     for station in STATIONS if "all" in args.station else args.station:
-        params_path = tuned_params_path(station)
+        params_path = tuned_params_path(station, features=args.features)
         results_path = os.path.join(os.path.dirname(params_path), "tuning.json")
         os.makedirs(os.path.dirname(params_path), exist_ok=True)
         results = {}
@@ -119,7 +121,7 @@ def main(argv=None):
                 results = json.load(f)
 
         raw, _ = load_station_data(station)
-        train, _ = split_samples(build_samples(prepare_features(raw, TARGET), TARGET, HORIZON))
+        train, _ = split_samples(build_samples(prepare_features(raw, TARGET, args.features), TARGET, HORIZON))
         assert train.target_time.max() < TEST_START
 
         for model in args.models:

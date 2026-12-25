@@ -28,7 +28,7 @@ Python **3.12**. Exact versions used for the reported experiments:
 | scipy | 1.17.1 | | plotly | 6.6.0 |
 | scikit-learn | 1.6.1 | | shap | 0.51.0 |
 | xgboost | 3.2.0 | | requests | 2.33.0 |
-| catboost | 1.2.10 | | tabpfn-client | 0.2.8 |
+| catboost | 1.2.10 | | tabpfn-client | 0.11.6 |
 
 These pins are load-bearing: the lag-window ablation behind Figure 5 reproduces
 bit-for-bit under this environment, and does not under earlier library versions.
@@ -184,15 +184,22 @@ test RMSE minus the cross-validated RMSE.
 python src/machine_learning/tune_stations.py --station all
 python src/machine_learning/run_experiment.py --station all
 
-# TabPFN runs in the Prior Labs cloud, so it is opt-in and the model must be named.
-# The cross-validation adds four predictions per horizon; --no-validation skips it.
-python src/machine_learning/run_experiment.py --station A318 --models TabPFN --tabpfn-model <name>
+# TabPFN runs in the Prior Labs cloud, so it is opt-in. The model is pinned to v3_default.
+# --estimate-only prices the requests without spending quota. The cross-validation
+# adds four predictions per horizon; --no-validation skips it.
+python src/machine_learning/run_experiment.py --station A318 --models TabPFN --estimate-only
+python src/machine_learning/run_experiment.py --station A318 --models TabPFN
 ```
 
 Results go to `results/stations/<station>/<ws|raj>/`: `metrics.csv`,
 `run_<model>.json` (versions, hyperparameters, row counts and, for TabPFN, the
 model requested and the metadata returned by the server) and
 `predictions_<model>.csv.gz`, one row per forecast. Predictions are not versioned.
+API answers are stored as they arrive, so an interrupted TabPFN run resumes where
+it stopped.
+
+`--features hour_cos`, in both scripts, adds the cosine of the hour for every
+model. Its hyperparameters and results go to separate `stations_hour_cos` folders.
 
 The tests check the revised protocol and that `--protocol paper` still gives the
 published Mossoró benchmark metrics:
@@ -249,7 +256,10 @@ so computing them before the split introduces no leakage.
 
 Please read these before attempting an exact numerical replication.
 
-- **TabPFN is a remote, unseeded service.** `TabPFNRegressor()` is instantiated
+- **The client was updated after the paper.** The published numbers used
+  `tabpfn-client==0.2.8`, which let the server choose the model. The repository
+  now pins 0.11.6, which can name TabPFN-3 (`v3_default`) and accepts a seed.
+- **TabPFN was a remote, unseeded service in the paper.** `TabPFNRegressor()` was instantiated
   with default settings through `tabpfn-client`, and the library exposes no
   random seed. Results therefore depend on the model version served by the
   Prior Labs API at run time. The reported numbers come from runs executed in

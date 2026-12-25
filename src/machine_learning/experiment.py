@@ -14,6 +14,7 @@ Two protocols share the paper's features and metrics:
     error is measured in-sample.
 """
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass
@@ -30,6 +31,9 @@ TARGETS = {"ws": "Vel. Vento (m/s)", "raj": "Raj. Vento (m/s)"}
 HORIZONS = [1, 3, 6, 12]
 WINDOW_SIZE = 3  # fixed for every station, as selected in the paper
 
+# "paper" encodes the hour with its sine only; "hour_cos" adds the cosine
+FEATURE_SETS = ["paper", "hour_cos"]
+
 PROTOCOLS = ["revised", "paper"]
 TEST_START = pd.Timestamp("2024-08-16 00:00")  # UTC, revised protocol
 PAPER_TRAIN_RATIO = 0.5
@@ -39,6 +43,16 @@ CV_FOLDS = 4
 REFERENCE_MODELS = ["Persistence", "Climatology"]
 TUNED_MODELS = ["XGBoost", "CatBoost", "Ridge", "MLP-50"]
 TABPFN = "TabPFN"
+
+# TabPFN-3 with the ensemble settings the paper's client (0.2.8) sent by default.
+# The version is always named, because the API default moves to newer models.
+TABPFN_MODEL = "v3_default"
+TABPFN_SETTINGS = {
+    "n_estimators": 8,
+    "softmax_temperature": 0.9,
+    "average_before_softmax": False,
+    "random_state": 0,
+}
 
 SPLIT_SUFFIX = {"treino": "train", "validacao": "val", "teste": "test"}
 
@@ -60,21 +74,28 @@ class Samples:
         return Samples(*(part[mask].reset_index(drop=True) for part in parts))
 
 
-def tuned_params_path(station, protocol="revised"):
+def stations_folder(features="paper"):
+    """Folder name that keeps the results of each feature set apart."""
+    return "stations" if features == "paper" else f"stations_{features}"
+
+
+def tuned_params_path(station, protocol="revised", features="paper"):
     if protocol == "paper":
         return os.path.join(PROJECT_ROOT, "model_configs", "models_tuned.json")
-    return os.path.join(PROJECT_ROOT, "model_configs", "stations", station, "models_tuned.json")
+    return os.path.join(PROJECT_ROOT, "model_configs", stations_folder(features), station, "models_tuned.json")
 
 
-def load_tuned_params(station, protocol="revised"):
-    path = tuned_params_path(station, protocol)
+def load_tuned_params(station, protocol="revised", features="paper"):
+    path = tuned_params_path(station, protocol, features)
     if not os.path.exists(path):
-        raise FileNotFoundError(f"No tuned hyperparameters for {station}. Run tune_stations.py --station {station}.")
+        raise FileNotFoundError(
+            f"No tuned hyperparameters in {path}. Run tune_stations.py --station {station} --features {features}."
+        )
     with open(path) as f:
         return json.load(f)
 
 
-def prepare_features(raw, target):
+def prepare_features(raw, target, features="paper"):
     """Turn a raw station series into the paper's feature table for one target.
 
     The table keeps every hour of the series, including those with missing
@@ -90,7 +111,10 @@ def prepare_features(raw, target):
     data["wind_sin_10m"] = np.sin(direction)
     data["wind_cos_10m"] = np.cos(direction)
     data = data.drop(columns=[other_col, "Dir. Vento (m/s)", "Chuva (mm)", "Radiacao (KJ/m²)"])
-    return build_feature_pipeline(data, window_size=WINDOW_SIZE, lag_cols=[target_col])
+    data = build_feature_pipeline(data, window_size=WINDOW_SIZE, lag_cols=[target_col])
+    if features == "hour_cos":
+        data["hour_cos"] = np.cos(2 * np.pi * data["Datetime"].dt.hour / 24)
+    return data
 
 
 def build_samples(data, target, horizon, protocol="revised"):
@@ -177,11 +201,38 @@ def build_estimator(name, params=None, tabpfn_model=None):
     if name == TABPFN:
         from tabpfn_client import TabPFNRegressor
 
-        return TabPFNRegressor(model_path=tabpfn_model)
+        return TabPFNRegressor(model_path=tabpfn_model or TABPFN_MODEL, **TABPFN_SETTINGS)
     raise ValueError(f"Unknown model {name!r}")
 
 
-def fit_predict(name, train, query, target, params=None, tabpfn_model=None):
+def _tabpfn_call(train_X, train_y, query_X, model_name, cache_dir):
+    """Run one cloud prediction, or reuse the stored answer to the same request.
+
+    Every answer is stored as soon as it arrives, so a run interrupted by the
+    daily quota resumes without paying again for what is already done.
+    """
+    digest = hashlib.sha256(json.dumps([model_name, TABPFN_SETTINGS], sort_keys=True).encode())
+    for array in (train_X, train_y, query_X):
+        digest.update(np.ascontiguousarray(array).tobytes())
+    path = os.path.join(cache_dir, f"{digest.hexdigest()[:24]}.json") if cache_dir else None
+    if path and os.path.exists(path):
+        with open(path) as f:
+            stored = json.load(f)
+        return np.asarray(stored["predictions"]), stored["metadata"]
+
+    model = build_estimator(TABPFN, tabpfn_model=model_name)
+    model.fit(train_X, train_y)
+    predictions = np.asarray(model.predict(query_X), dtype=float)
+    metadata = getattr(model, "_last_meta", {})
+    if path:
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            json.dump({"predictions": predictions.tolist(), "metadata": metadata}, f, default=str)
+        os.replace(path + ".tmp", path)
+    return predictions, metadata
+
+
+def fit_predict(name, train, query, target, params=None, tabpfn_model=None, cache_dir=None):
     """Fit one model on ``train`` and predict ``query``.
 
     Returns:
@@ -194,13 +245,34 @@ def fit_predict(name, train, query, target, params=None, tabpfn_model=None):
         return _climatology(train.y, train.target_time, query.target_time), {}
 
     scaler = StandardScaler().fit(train.X)
-    model = build_estimator(name, params, tabpfn_model)
-    model.fit(scaler.transform(train.X), train.y.to_numpy())
-    predictions = np.asarray(model.predict(scaler.transform(query.X)))
-    return predictions, (getattr(model, "last_meta", {}) if name == TABPFN else {})
+    train_X, query_X, train_y = scaler.transform(train.X), scaler.transform(query.X), train.y.to_numpy()
+    if name == TABPFN:
+        return _tabpfn_call(train_X, train_y, query_X, tabpfn_model or TABPFN_MODEL, cache_dir)
+    model = build_estimator(name, params)
+    model.fit(train_X, train_y)
+    return np.asarray(model.predict(query_X)), {}
 
 
-def evaluate(name, train, test, target, protocol="revised", params=None, tabpfn_model=None, validate=True):
+def tabpfn_request_sizes(train, test, protocol="revised"):
+    """``(split, train_rows, predicted_rows)`` of the requests :func:`evaluate` makes."""
+    if protocol == "paper":
+        sizes = [("treino", len(train), len(train))]
+    else:
+        sizes = [("validacao", int(fit.sum()), int(held_out.sum())) for fit, held_out in blocked_folds(train)]
+    return [*sizes, ("teste", len(train), len(test))]
+
+
+def evaluate(
+    name,
+    train,
+    test,
+    target,
+    protocol="revised",
+    params=None,
+    tabpfn_model=None,
+    validate=True,
+    cache_dir=None,
+):
     """Predict the test year and measure the error inside the training year.
 
     Returns:
@@ -209,7 +281,7 @@ def evaluate(name, train, test, target, protocol="revised", params=None, tabpfn_
     """
 
     def run(fit, query):
-        return fit_predict(name, fit, query, target, params, tabpfn_model)
+        return fit_predict(name, fit, query, target, params, tabpfn_model, cache_dir)
 
     parts, metadata = [], {}
     if protocol == "paper":

@@ -1,0 +1,57 @@
+{
+  "station": "A355",
+  "target": "raj",
+  "run_at_utc": "2026-12-25T23:49:23+00:00",
+  "git_commit": "21b10a168f44b6c37d5370acb5d11e718a98657b",
+  "protocol": "revised",
+  "validation": {
+    "block": "7 days 00:00:00",
+    "folds": 4
+  },
+  "window_size": 3,
+  "masked_hours": 0,
+  "raw_rows": 17568,
+  "horizons": {
+    "1": {
+      "train_rows": 8769,
+      "test_rows": 8783,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    },
+    "3": {
+      "train_rows": 8766,
+      "test_rows": 8781,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    },
+    "6": {
+      "train_rows": 8763,
+      "test_rows": 8778,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    },
+    "12": {
+      "train_rows": 8757,
+      "test_rows": 8772,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    }
+  },
+  "model": "MLP-50",
+  "hyperparameters": {
+    "max_iter": 500,
+    "early_stopping": true,
+    "random_state": 42,
+    "learning_rate": "adaptive",
+    "activation": "tanh",
+    "alpha": 0.0001,
+    "hidden_layer_sizes": [
+      100
+    ],
+    "learning_rate_init": 0.01,
+    "solver": "adam"
+  },
+  "package": {
+    "scikit-learn": "1.6.1"
+  }
+}

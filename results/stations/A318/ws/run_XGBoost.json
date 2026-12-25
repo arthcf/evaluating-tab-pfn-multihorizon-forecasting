@@ -1,0 +1,54 @@
+{
+  "station": "A318",
+  "target": "ws",
+  "run_at_utc": "2026-12-25T23:49:01+00:00",
+  "git_commit": "21b10a168f44b6c37d5370acb5d11e718a98657b",
+  "protocol": "revised",
+  "validation": {
+    "block": "7 days 00:00:00",
+    "folds": 4
+  },
+  "window_size": 3,
+  "masked_hours": 0,
+  "raw_rows": 17568,
+  "horizons": {
+    "1": {
+      "train_rows": 8743,
+      "test_rows": 8782,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    },
+    "3": {
+      "train_rows": 8738,
+      "test_rows": 8780,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    },
+    "6": {
+      "train_rows": 8735,
+      "test_rows": 8777,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    },
+    "12": {
+      "train_rows": 8729,
+      "test_rows": 8771,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    }
+  },
+  "model": "XGBoost",
+  "hyperparameters": {
+    "objective": "reg:squarederror",
+    "random_state": 42,
+    "colsample_bytree": 0.8,
+    "learning_rate": 0.1,
+    "max_depth": 4,
+    "min_child_weight": 5,
+    "n_estimators": 100,
+    "subsample": 0.8
+  },
+  "package": {
+    "xgboost": "3.2.0"
+  }
+}

@@ -161,6 +161,40 @@ Reads the CSVs from step 3 and writes `fig_rmse_r2_by_horizon` (Fig 1),
 `fig_scatter_raj` (Fig S1) to `results/figures/`, as PDF and 300 dpi PNG.
 Requires both targets from step 3 to be present.
 
+### 5. Other stations
+
+`run_experiment.py` runs the same features, split and metrics for any station in
+`src/extract/stations.py`, and adds two reference forecasts: persistence and a
+month-by-hour climatology computed on the training period only.
+
+```bash
+# Reference forecasts and the four benchmarks, both targets
+python src/machine_learning/run_experiment.py --station A318
+
+# Another station: tune it first, or reuse the Mossoró hyperparameters explicitly
+python src/machine_learning/_hyperparams_tuning.py --station A316
+python src/machine_learning/run_experiment.py --station A316
+python src/machine_learning/run_experiment.py --station A316 --params-from A318
+
+# TabPFN runs in the Prior Labs cloud, so it is opt-in and the model must be named
+python src/machine_learning/run_experiment.py --station A318 --models TabPFN --tabpfn-model <name>
+```
+
+Each run writes to `results/stations/<station>/<ws|raj>/`: `metrics.csv`,
+`run_<model>.json` (versions, hyperparameters, row counts and, for TabPFN, the
+model requested and the metadata returned by the server) and
+`predictions_<model>.csv.gz`, one row per forecast. Predictions are not versioned.
+
+As in the paper, the target is the value *h* rows ahead, so after a gap in the
+series it is not exactly *h* hours ahead. `Tempo_alvo` in the predictions holds
+the actual target time, and the run file counts the affected rows.
+
+The published Mossoró benchmark metrics are checked by:
+
+```bash
+python -m unittest discover tests
+```
+
 ### Figure index
 
 | Paper figure | File in `results/figures/` | Produced by |

@@ -197,7 +197,9 @@ def fit_predict(name, model, X_fit, y_fit, *X_evals):
     os.makedirs(TABPFN_DIR, exist_ok=True)
     preds, fitted = [], False
     for X in X_evals:
-        key = joblib.hash([model.get_params(), TABPFN_CLIENT_VERSION, X_fit, y_fit, X])
+        # client_options fica fora da chave: o fit grava nele um ID aleatório
+        params = {k: v for k, v in model.get_params().items() if k != "client_options"}
+        key = joblib.hash([params, TABPFN_CLIENT_VERSION, X_fit, y_fit, X])
         path = os.path.join(TABPFN_DIR, f"{name}_{key}.npy")
         if not os.path.exists(path):
             if not fitted:

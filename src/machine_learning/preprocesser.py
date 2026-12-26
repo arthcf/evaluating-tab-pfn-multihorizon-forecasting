@@ -3,8 +3,23 @@ import os
 import numpy as np
 import pandas as pd
 from sklearn.metrics import mean_squared_error, r2_score
+from sklearn.preprocessing import StandardScaler
 
 TEST_START = pd.Timestamp("2024-08-16")  # UTC, igual para todas as estações
+
+
+class FeatureScaler(StandardScaler):
+    """StandardScaler that leaves the sine and cosine columns as they are.
+
+    They already lie in [-1, 1]. Fitted on a few months, ``day_sin`` barely varies
+    and later months would reach about 20 standard deviations.
+    """
+
+    def fit(self, X, y=None):
+        super().fit(X)
+        cyclic = X.columns.str.contains("_sin|_cos")
+        self.mean_[cyclic], self.scale_[cyclic] = 0, 1
+        return self
 
 
 def show(fig, name, save_html=False, plots_dir="plots"):
@@ -19,10 +34,9 @@ def show(fig, name, save_html=False, plots_dir="plots"):
 def create_temporal_features(data):
     """Add cyclic time-of-day and time-of-year encodings.
 
-    The hour keeps sine and cosine, because the sine alone gives the same value
-    to different hours (00 and 12 UTC, for example). The day of the year keeps
-    only the sine. Wind direction is encoded separately (sine *and* cosine) in
-    the training scripts.
+    Only the sine component is kept for both encodings: as reported in the
+    Methods, the cosine counterparts were dropped as redundant. Wind direction
+    is encoded separately (sine *and* cosine) in the training scripts.
 
     Must run before :func:`create_derived_features` and the lag step, since it
     needs the raw ``Datetime`` column.
@@ -31,7 +45,7 @@ def create_temporal_features(data):
         data: DataFrame with a datetime64 ``Datetime`` column.
 
     Returns:
-        pd.DataFrame: copy with ``hour_sin``, ``hour_cos`` and ``day_sin`` appended.
+        pd.DataFrame: copy with ``hour_sin`` and ``day_sin`` appended.
     """
     df = data.copy()
 
@@ -39,7 +53,7 @@ def create_temporal_features(data):
 
     # Features temporais cíclicas
     df["hour_sin"] = np.sin(2 * np.pi * df["Datetime"].dt.hour / 24)
-    df["hour_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.hour / 24)
+    # df["hour_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.hour / 24)
 
     df["day_sin"] = np.sin(2 *np.pi * df["Datetime"].dt.dayofyear / 365)
     # df["day_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.dayofyear / 365)
@@ -102,7 +116,7 @@ def create_lag_features(df, window_size=1, lag_cols=None):
         df: engineered DataFrame.
         window_size: number of lags. 0 disables the step.
         lag_cols: columns to lag. Defaults to every column except ``Datetime``,
-            ``hour_sin``, ``hour_cos`` and ``day_sin``.
+            ``hour_sin`` and ``day_sin``.
 
     Returns:
         pd.DataFrame: copy with ``<col>_lag<k>`` columns appended. Leading rows
@@ -110,7 +124,7 @@ def create_lag_features(df, window_size=1, lag_cols=None):
     """
     data = df.copy()
     if lag_cols is None:
-        excluded = ["Datetime", "hour_sin", "hour_cos", "day_sin"]
+        excluded = ["Datetime", "hour_sin", "day_sin"]
         lag_cols = [c for c in data.columns if c not in excluded]
     if window_size > 0:
         for lag in range(1, window_size + 1):
@@ -121,6 +135,9 @@ def create_lag_features(df, window_size=1, lag_cols=None):
 
 def build_feature_pipeline(df, window_size, lag_cols=None):
     """Run the full feature-engineering pipeline.
+
+    The hour cosine is added here, not in :func:`create_temporal_features`, which
+    ``_feature_engineering.py`` also uses to reproduce Figure 5 of the paper.
 
     Order matters: cyclic time encodings -> amplitudes and gradients -> lags.
     The lag step must come last so that the derived columns can themselves be
@@ -139,6 +156,8 @@ def build_feature_pipeline(df, window_size, lag_cols=None):
 
     # 1. Features temporais (precisam do Datetime)
     data = create_temporal_features(data)
+    data["hour_cos"] = np.cos(2 * np.pi * data["Datetime"].dt.hour / 24)
+    # data["day_cos"] = np.cos(2 * np.pi * data["Datetime"].dt.dayofyear / 365)
 
     # 2. Features derivadas (amplitudes e gradientes)
     data = create_derived_features(data)

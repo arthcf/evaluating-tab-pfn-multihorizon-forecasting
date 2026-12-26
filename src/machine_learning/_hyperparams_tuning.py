@@ -21,7 +21,6 @@ from sklearn.linear_model import Ridge
 from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
 
 warnings.filterwarnings("ignore", category=UserWarning)
 
@@ -32,6 +31,7 @@ for _ in range(2):
 sys.path.append(os.path.join(PROJECT_ROOT, "src"))
 from extract._load_article_data import STATIONS, load_station_data
 from machine_learning.preprocesser import (
+    FeatureScaler,
     build_feature_pipeline,
     prepare_data_for_horizon,
     split_by_date,
@@ -42,9 +42,9 @@ from machine_learning.preprocesser import (
 # CONFIGURAÇÃO
 # =====================================================
 
-parser = argparse.ArgumentParser()
+parser = argparse.ArgumentParser(allow_abbrev=False)
 parser.add_argument("--station", default="A318", choices=list(STATIONS))
-STATION = parser.parse_known_args()[0].station  # ignora os argumentos do modo notebook
+STATION = parser.parse_args([] if "ipykernel" in sys.modules else None).station  # no notebook, usa o padrão
 
 HORIZON = 1
 TARGET_COL = "Vel. Vento (m/s)"
@@ -159,7 +159,7 @@ y_train_vec = y_train.values
 
 def with_scaler(model):
     """Ajusta a escala dentro de cada fold, só com a parte de ajuste."""
-    return Pipeline([("scaler", StandardScaler()), ("model", model)])
+    return Pipeline([("scaler", FeatureScaler()), ("model", model)])
 
 
 print(f"HORIZONTE h={HORIZON} | Treino: {len(X_train)} amostras | Features: {len(feat_cols)}")

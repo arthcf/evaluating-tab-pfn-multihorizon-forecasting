@@ -17,6 +17,7 @@ import os
 import sys
 import warnings
 
+import joblib
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -25,12 +26,12 @@ import xgboost as xgb
 from catboost import CatBoostRegressor
 from plotly.subplots import make_subplots
 from sklearn.feature_selection import mutual_info_regression
+from sklearn.linear_model import Ridge
 from sklearn.metrics import r2_score
 from sklearn.model_selection import TimeSeriesSplit
-from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import Ridge
 from sklearn.neural_network import MLPRegressor
 from tabpfn_client import TabPFNRegressor, set_access_token
+from tabpfn_client import __version__ as TABPFN_CLIENT_VERSION
 
 warnings.filterwarnings("ignore", category=UserWarning)
 
@@ -41,6 +42,7 @@ for _ in range(2):  # sobe 2 níveis: machine_learning -> src -> raiz
 sys.path.append(os.path.join(PROJECT_ROOT, "src"))
 from extract._load_article_data import STATIONS, load_station_data
 from machine_learning.preprocesser import (
+    FeatureScaler,
     build_feature_pipeline,
     compute_metrics,
     prepare_data_for_horizon,
@@ -59,12 +61,12 @@ TABPFN_MODELS = {
     "TabPFN-4": "v4_default",
 }
 
-parser = argparse.ArgumentParser()
+parser = argparse.ArgumentParser(allow_abbrev=False)
 parser.add_argument("--station", default="A318", choices=list(STATIONS))
 parser.add_argument("--target", default="ws", choices=["ws", "raj"])
 parser.add_argument("--tabpfn", nargs="+", default=[], choices=list(TABPFN_MODELS))
 parser.add_argument("--final-test", action="store_true")
-args = parser.parse_known_args()[0]  # ignora os argumentos do modo notebook
+args = parser.parse_args([] if "ipykernel" in sys.modules else None)  # no notebook, usa os padrões
 
 if args.tabpfn:
     set_access_token(os.getenv("API_KEY_TABPFN"))
@@ -79,11 +81,26 @@ PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", args.station, args.target)
 # sobrescreva os resultados de outra.
 METRICS_DIR = os.path.join(PROJECT_ROOT, "results", "stations", args.station)
 os.makedirs(METRICS_DIR, exist_ok=True)
-RUN_NAME = args.target + ("_tabpfn" if args.tabpfn else "")
-VAL_PREDICTIONS_PATH = os.path.join(METRICS_DIR, f"val_results_{RUN_NAME}.csv")
-VAL_METRICS_PATH = os.path.join(METRICS_DIR, f"val_{RUN_NAME}_metrics_comparison.csv")
-PREDICTIONS_PATH = os.path.join(METRICS_DIR, f"final_results_{RUN_NAME}.csv")
-METRICS_PATH = os.path.join(METRICS_DIR, f"final_{RUN_NAME}_metrics_comparison.csv")
+TABPFN_DIR = os.path.join(METRICS_DIR, "tabpfn_predictions")  # uma resposta da API por arquivo
+
+
+def metrics_path(stage, version=None):
+    run_name = args.target + (f"_{version}" if version else "")
+    return os.path.join(METRICS_DIR, f"{stage}_{run_name}_metrics_comparison.csv")
+
+
+def save_results(df_pred, df_metr, stage):
+    """Salva um par de arquivos para os baselines e um para cada versão do TabPFN."""
+    df_metr.loc[~df_metr["Modelo"].isin(args.tabpfn)].to_csv(metrics_path(stage), index=False)
+    df_pred.drop(columns=args.tabpfn).to_csv(
+        os.path.join(METRICS_DIR, f"{stage}_results_{args.target}.csv"), index=False
+    )
+    for version in args.tabpfn:
+        df_metr.loc[df_metr["Modelo"] == version].to_csv(metrics_path(stage, version), index=False)
+        df_pred[["Datetime", "Horizonte", "Split", "Real", version]].to_csv(
+            os.path.join(METRICS_DIR, f"{stage}_results_{args.target}_{version}.csv"), index=False
+        )
+    print(f"Resultados salvos em: {METRICS_DIR}")
 
 
 def show(fig, name):
@@ -170,6 +187,34 @@ def get_models():
     }
 
 
+def fit_predict(name, model, X_fit, y_fit, *X_evals):
+    """Treina e prevê. Cada resposta do TabPFN é salva ao chegar e reaproveitada
+    só se versão, parâmetros, cliente e dados forem idênticos."""
+    if name not in TABPFN_MODELS:
+        model.fit(X_fit, y_fit)
+        return [model.predict(X) for X in X_evals]
+
+    os.makedirs(TABPFN_DIR, exist_ok=True)
+    preds, fitted = [], False
+    for X in X_evals:
+        key = joblib.hash([model.get_params(), TABPFN_CLIENT_VERSION, X_fit, y_fit, X])
+        path = os.path.join(TABPFN_DIR, f"{name}_{key}.npy")
+        if not os.path.exists(path):
+            if not fitted:
+                model.fit(X_fit, y_fit)
+                fitted = True
+            np.save(path, model.predict(X))
+        preds.append(np.load(path))
+    return preds
+
+
+def climatology(y_fit, dt_fit, dt_eval, h):
+    """Média do alvo por mês e hora (UTC) do instante previsto, só com dados do ajuste."""
+    fit_time, eval_time = dt_fit + pd.Timedelta(hours=h), dt_eval + pd.Timedelta(hours=h)
+    means = y_fit.groupby([fit_time.dt.month, fit_time.dt.hour]).mean()
+    return means.reindex(pd.MultiIndex.from_arrays([eval_time.dt.month, eval_time.dt.hour])).values
+
+
 # %%
 # =====================================================
 # 3: ANÁLISE DE FEATURES (pré-treino, h=1)
@@ -221,7 +266,7 @@ if not args.final_test:
         # gap=h: nenhum alvo do ajuste cai dentro da parte avaliada
         folds = []
         for fit_idx, val_idx in TimeSeriesSplit(n_splits=CV_SPLITS, gap=h).split(X_train):
-            scaler = StandardScaler()
+            scaler = FeatureScaler()
             X_fit_scaled = scaler.fit_transform(X_train.iloc[fit_idx])
             X_val_scaled = scaler.transform(X_train.iloc[val_idx])
             fold = pd.DataFrame(
@@ -230,16 +275,19 @@ if not args.final_test:
                     "Horizonte": h,
                     "Split": "validacao",
                     "Real": y_train.iloc[val_idx],
+                    # Sem climatologia: os meses avaliados ainda não apareceram no ajuste
+                    "Persistencia": X_train[TARGET_COL].iloc[val_idx],
                 }
             )
             for name, model in get_models().items():
-                model.fit(X_fit_scaled, y_train.iloc[fit_idx].values)
-                fold[name] = model.predict(X_val_scaled)
+                fold[name] = fit_predict(
+                    name, model, X_fit_scaled, y_train.iloc[fit_idx].values, X_val_scaled
+                )[0]
             folds.append(fold)
 
         df_h = pd.concat(folds)
         val_predictions.append(df_h)
-        for name in get_models():
+        for name in ["Persistencia", *get_models()]:
             m_val = compute_metrics(df_h["Real"], df_h[name])
             val_rows.append(
                 {
@@ -252,20 +300,24 @@ if not args.final_test:
             )
             print(f"  h={h} {name}: RMSE_val={m_val['RMSE']:.3f}")
 
-    pd.concat(val_predictions).to_csv(VAL_PREDICTIONS_PATH, index=False)
-    pd.DataFrame(val_rows).to_csv(VAL_METRICS_PATH, index=False)
-    print(f"Validacao salva em: {VAL_METRICS_PATH}")
+    save_results(pd.concat(val_predictions), pd.DataFrame(val_rows), "val")
     sys.exit()  # o período de teste, daqui em diante, só roda com --final-test
 
 # %%
 # =====================================================
 # 4.1: LOOP PRINCIPAL — TREINO POR HORIZONTE (TESTE FINAL)
 # =====================================================
-df_val = pd.read_csv(VAL_METRICS_PATH)  # para aqui se a validação ainda não rodou
+df_val = [pd.read_csv(metrics_path("val"))]  # para aqui se a validação ainda não rodou
+for version in args.tabpfn:
+    if os.path.exists(metrics_path("val", version)):
+        df_val.append(pd.read_csv(metrics_path("val", version)))
+    else:
+        print(f"Aviso: {version} sem validação; RMSE_val ficará vazio.")
+df_val = pd.concat(df_val)
 
 all_results = (
     {}
-)  # all_results[h][model_name] = {y_pred_test, metrics_test}
+)  # all_results[h][model_name] = {y_pred_train, y_pred_test, metrics_train, metrics_test}
 
 print(f"Iniciando treino para {len(horizons)} horizontes: {horizons}\n")
 
@@ -287,7 +339,7 @@ for h in horizons:
     print(f"Teste:  {dt_test.iloc[0]} -> {dt_test.iloc[-1]}")
 
     # 3. Scaling
-    scaler = StandardScaler()
+    scaler = FeatureScaler()
     X_train_scaled = scaler.fit_transform(X_train)
     X_test_scaled = scaler.transform(X_test)
 
@@ -300,25 +352,32 @@ for h in horizons:
     models = get_models()
     for name, model in models.items():
         print(f"\n  Treinando {name}...")
-        model.fit(X_train_scaled, y_train_vec)
+        y_pred_train, y_pred_test = fit_predict(
+            name, model, X_train_scaled, y_train_vec, X_train_scaled, X_test_scaled
+        )
 
-        y_pred_test = model.predict(X_test_scaled)
-
+        m_train = compute_metrics(y_train_vec, y_pred_train)
         m_test = compute_metrics(y_test_vec, y_pred_test)
 
         horizon_results[name] = {
+            "y_pred_train": y_pred_train,
             "y_pred_test": y_pred_test,
+            "metrics_train": m_train,
             "metrics_test": m_test,
             "model": model,
         }
 
         print(
-            f"  {name}: RMSE_test={m_test['RMSE']:.3f} | R2_test={m_test['R2']:.3f}"
+            f"  {name}: RMSE_train={m_train['RMSE']:.3f} | RMSE_test={m_test['RMSE']:.3f} | R2_test={m_test['R2']:.3f}"
         )
 
     # Guardar metadados do horizonte
     all_results[h] = {
         "models": horizon_results,
+        "references": {
+            "Persistencia": X_test[TARGET_COL].values,
+            "Climatologia": climatology(y_train, dt_train, dt_test, h),
+        },
         "y_train": y_train_vec,
         "y_test": y_test_vec,
         "dt_train": dt_train,
@@ -345,6 +404,7 @@ for h in all_results:
     model_names_h = list(h_data["models"].keys())
 
     for split, y_key, dt_key, pred_key in [
+        ("treino", "y_train", "dt_train", "y_pred_train"),
         ("teste", "y_test", "dt_test", "y_pred_test"),
     ]:
         n = len(h_data[y_key])
@@ -357,6 +417,9 @@ for h in all_results:
             }
             for name in model_names_h:
                 row[name] = h_data["models"][name][pred_key][idx]
+            if split == "teste":
+                for name, y_pred in h_data["references"].items():
+                    row[name] = y_pred[idx]
             pred_rows.append(row)
 
 df_predictions = pd.DataFrame(pred_rows)
@@ -366,8 +429,6 @@ df_predictions = df_predictions.sort_values(
 
 print(f"\nDataFrame de predições: {df_predictions.shape}")
 print(df_predictions.head(10).to_string(index=False))
-df_predictions.to_csv(PREDICTIONS_PATH, index=False)
-print(f"Predicoes salvas em: {PREDICTIONS_PATH}")
 
 # %%
 # =====================================================
@@ -381,21 +442,25 @@ for h in horizons:
             {
                 "Horizonte": h,
                 "Modelo": name,
+                "RMSE_train": res["metrics_train"]["RMSE"],
+                "MBE_train": res["metrics_train"]["MBE"],
+                "R2_train": res["metrics_train"]["R2"],
                 "RMSE_test": res["metrics_test"]["RMSE"],
                 "MBE_test": res["metrics_test"]["MBE"],
                 "R2_test": res["metrics_test"]["R2"],
             }
         )
+    for name, y_pred in all_results[h]["references"].items():
+        m_ref = compute_metrics(all_results[h]["y_test"], y_pred)
+        rows.append(
+            {"Horizonte": h, "Modelo": name, **{f"{k}_test": m_ref[k] for k in ["RMSE", "MBE", "R2"]}}
+        )
 
 df_metrics = pd.DataFrame(rows)
-# Gap = teste - validação (versões do TabPFN sem validação ficam vazias)
 df_metrics = df_metrics.merge(df_val, on=["Horizonte", "Modelo"], how="left")
-df_metrics["RMSE_gap"] = df_metrics["RMSE_test"] - df_metrics["RMSE_val"]
-rmse_val = df_metrics.set_index(["Horizonte", "Modelo"])["RMSE_val"]
 print("\n=== TABELA DE MÉTRICAS ===")
 print(df_metrics.to_string(index=False))
-df_metrics.to_csv(METRICS_PATH, index=False)
-print(f"Metricas salvas em: {METRICS_PATH}")
+save_results(df_predictions, df_metrics, "final")
 
 # %%
 # =====================================================
@@ -745,16 +810,16 @@ if (
 # 13: BIAS-VARIANCE (FLEXIBILIDADE vs RMSE)
 # =====================================================
 
-# Ordenar modelos por RMSE_val (proxy de flexibilidade): maior RMSE = menos flexível
+# Ordenar modelos por RMSE_train (proxy de flexibilidade): maior RMSE = menos flexível
 h_bv = H_DETAIL
 h_models = all_results[h_bv]["models"]
 model_order = sorted(
     h_models.keys(),
-    key=lambda name: rmse_val[h_bv, name],
+    key=lambda name: h_models[name]["metrics_train"]["RMSE"],
     reverse=True,
 )
 
-rmse_val_vals = [rmse_val[h_bv, m] for m in model_order]
+rmse_train_vals = [h_models[m]["metrics_train"]["RMSE"] for m in model_order]
 rmse_test_vals = [h_models[m]["metrics_test"]["RMSE"] for m in model_order]
 
 fig_bv = go.Figure()
@@ -762,9 +827,9 @@ fig_bv = go.Figure()
 fig_bv.add_trace(
     go.Scatter(
         x=model_order,
-        y=rmse_val_vals,
+        y=rmse_train_vals,
         mode="lines+markers",
-        name="Validação",
+        name="Treino",
         marker=dict(size=8, symbol="square"),
         line=dict(width=1),
     )
@@ -800,7 +865,7 @@ import plotly.colors as pc
 h0_models = all_results[1]["models"]
 model_order_all = sorted(
     h0_models.keys(),
-    key=lambda name: rmse_val[1, name],
+    key=lambda name: h0_models[name]["metrics_train"]["RMSE"],
     reverse=True,
 )
 
@@ -814,7 +879,9 @@ fig_bv_all = go.Figure()
 
 for idx, h in enumerate(horizons):
     h_models_h = all_results[h]["models"]
-    rmse_val_h = [rmse_val[h, m] for m in model_order_all]
+    rmse_train = [
+        h_models_h[m]["metrics_train"]["RMSE"] for m in model_order_all
+    ]
     rmse_test = [
         h_models_h[m]["metrics_test"]["RMSE"] for m in model_order_all
     ]
@@ -823,9 +890,9 @@ for idx, h in enumerate(horizons):
     fig_bv_all.add_trace(
         go.Scatter(
             x=model_order_all,
-            y=rmse_val_h,
+            y=rmse_train,
             mode="lines+markers",
-            name=f"h={h} Validação",
+            name=f"h={h} Treino",
             marker=dict(size=8, symbol="square"),
             line=dict(width=1, dash="dash", color=color),
             legendgroup=f"h{h}",

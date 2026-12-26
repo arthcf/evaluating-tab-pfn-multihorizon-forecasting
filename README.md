@@ -119,8 +119,8 @@ python src/machine_learning/_feature_engineering.py
 
 Analyses Max/Min redundancy, amplitude and gradient correlations, target
 autocorrelation, and sweeps the lag window over {0, 1, 3, 6} with a tuned
-XGBoost at h = 1. Writes `fig_rmse_window_size` and `fig_dist_speed_vs_gusts`
-to `results/figures/`.
+XGBoost at h = 1. With `SAVE_ARTICLE = True`, it rewrites the published
+`fig_rmse_window_size` and `fig_dist_speed_vs_gusts` in `results/figures/`.
 
 ### 2. Hyperparameter tuning — Table 4
 
@@ -152,16 +152,21 @@ python src/machine_learning/_train_article.py --station A309 --target ws --final
 Run once per station and target (`ws`, wind speed; `raj`, gust), at h = 1, 3, 6, 12.
 By default only the training year is used: each fold of the same 3-fold
 `TimeSeriesSplit` is predicted by models fitted on earlier data. The test year is
-predicted only with `--final-test`, which also reports `RMSE_gap`, the test RMSE
-minus the validation RMSE, so it needs the validation of the same run first.
+predicted only with `--final-test`, which reports the training, validation and test
+errors side by side, so it needs the validation of the benchmarks first.
+
+Persistence (last observed value) and climatology (training mean by month and UTC
+hour) are the references. Climatology is reported only in the final round: inside
+the training year, the months being validated have not occurred yet.
 
 | Stage | Metrics, in `results/stations/<code>/` | Predictions (not committed) |
 |---|---|---|
 | Validation | `val_<target>_metrics_comparison.csv` | `val_results_<target>.csv` |
 | Final test | `final_<target>_metrics_comparison.csv` | `final_results_<target>.csv` |
 
-Runs with `--tabpfn` add `_tabpfn` to the names, so they never overwrite the
-benchmark-only files.
+Each TabPFN version has its own files, such as `val_ws_TabPFN-3.5_metrics_comparison.csv`.
+Every API answer is saved in `tabpfn_predictions/` as it arrives, so an interrupted
+run resumes from there and does not spend tokens twice.
 
 ### 4. Publication figures — Figures 1, 2, 3 and S1
 
@@ -184,9 +189,10 @@ columns of the submitted version.
 | Target | *h* rows ahead | exactly *h* hours ahead |
 | Split | 50/50 by row count | 16 Aug 2024 00 UTC for every station |
 | Tuning | Mossoró | per station, same grids |
-| Scaling in tuning | fit once, before the folds | fit inside each fold |
+| Scaling | all features; in tuning, fit once before the folds | sine and cosine columns left as they are; fit inside each fold |
 | Hour of the day | sine | sine and cosine |
-| Error inside the training year | in-sample | validation with `TimeSeriesSplit` |
+| Error inside the training year | in-sample | in-sample and validation with `TimeSeriesSplit` |
+| References | none | persistence and climatology |
 | TabPFN | version chosen by the server | TabPFN-3.5 (main), TabPFN-3 and TabPFN-4, named in the request |
 
 `python -m unittest discover tests` checks target alignment and leakage without

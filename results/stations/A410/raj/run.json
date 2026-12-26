@@ -1,0 +1,136 @@
+{
+  "station": "A410",
+  "target": "raj",
+  "protocol": "revised",
+  "features": "hour_cos",
+  "window_size": 3,
+  "masked_hours": 0,
+  "raw_rows": 17568,
+  "horizons": {
+    "1": {
+      "train_rows": 8775,
+      "test_rows": 8366,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    },
+    "3": {
+      "train_rows": 8773,
+      "test_rows": 8334,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    },
+    "6": {
+      "train_rows": 8770,
+      "test_rows": 8298,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    },
+    "12": {
+      "train_rows": 8764,
+      "test_rows": 8275,
+      "last_train_target": "2024-08-15 23:00:00",
+      "first_test_origin": "2024-08-16 00:00:00"
+    }
+  },
+  "models": {
+    "Persistence": {
+      "run_at_utc": "2026-12-26T02:48:23+00:00",
+      "git_commit": "813a68fea75cd773eea794b82fb47789d035ccbf",
+      "validation": {
+        "block": "7 days 00:00:00",
+        "folds": 4
+      },
+      "hyperparameters": null
+    },
+    "Climatology": {
+      "run_at_utc": "2026-12-26T02:48:24+00:00",
+      "git_commit": "813a68fea75cd773eea794b82fb47789d035ccbf",
+      "validation": {
+        "block": "7 days 00:00:00",
+        "folds": 4
+      },
+      "hyperparameters": null
+    },
+    "XGBoost": {
+      "run_at_utc": "2026-12-26T02:48:25+00:00",
+      "git_commit": "813a68fea75cd773eea794b82fb47789d035ccbf",
+      "validation": {
+        "block": "7 days 00:00:00",
+        "folds": 4
+      },
+      "hyperparameters": {
+        "objective": "reg:squarederror",
+        "random_state": 42,
+        "colsample_bytree": 0.8,
+        "learning_rate": 0.01,
+        "max_depth": 6,
+        "min_child_weight": 5,
+        "n_estimators": 300,
+        "subsample": 0.8
+      },
+      "package": {
+        "xgboost": "3.2.0"
+      }
+    },
+    "CatBoost": {
+      "run_at_utc": "2026-12-26T02:48:31+00:00",
+      "git_commit": "813a68fea75cd773eea794b82fb47789d035ccbf",
+      "validation": {
+        "block": "7 days 00:00:00",
+        "folds": 4
+      },
+      "hyperparameters": {
+        "random_state": 42,
+        "verbose": 0,
+        "depth": 6,
+        "iterations": 100,
+        "l2_leaf_reg": 5,
+        "learning_rate": 0.1,
+        "random_strength": 1
+      },
+      "package": {
+        "catboost": "1.2.10"
+      }
+    },
+    "Ridge": {
+      "run_at_utc": "2026-12-26T02:48:35+00:00",
+      "git_commit": "813a68fea75cd773eea794b82fb47789d035ccbf",
+      "validation": {
+        "block": "7 days 00:00:00",
+        "folds": 4
+      },
+      "hyperparameters": {
+        "random_state": 42,
+        "alpha": 0.01,
+        "solver": "auto"
+      },
+      "package": {
+        "scikit-learn": "1.6.1"
+      }
+    },
+    "MLP-50": {
+      "run_at_utc": "2026-12-26T02:48:36+00:00",
+      "git_commit": "813a68fea75cd773eea794b82fb47789d035ccbf",
+      "validation": {
+        "block": "7 days 00:00:00",
+        "folds": 4
+      },
+      "hyperparameters": {
+        "max_iter": 500,
+        "early_stopping": true,
+        "random_state": 42,
+        "learning_rate": "adaptive",
+        "activation": "tanh",
+        "alpha": 0.01,
+        "hidden_layer_sizes": [
+          100
+        ],
+        "learning_rate_init": 0.01,
+        "solver": "adam"
+      },
+      "package": {
+        "scikit-learn": "1.6.1"
+      }
+    }
+  }
+}

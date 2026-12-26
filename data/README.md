@@ -9,6 +9,15 @@ do Norte** (−4.90°, −37.37°; Köppen–Geiger BSh, Brazilian semi-arid).
 | `inmet-mossoro-2023-2024.csv` | 16 Aug 2023 – 15 Aug 2024 | 8,807 |
 | `inmet-mossoro-2024-2025.csv` | 16 Aug 2024 – 16 Aug 2025 | 8,783 |
 
+`stations/<code>.csv` holds the other nine stations (A316, A309, A354, A206, A355,
+A410, F501, A898, A827), from 16 Aug 2023 00 UTC to 16 Aug 2025 23 UTC, in the
+same format. They come from the annual files of the INMET portal, downloaded on
+25 Dec 2026, with no value corrected.
+
+Suspect wind records stay in the files. The loader turns them into missing values
+before lags and targets are built, with one rule for every station
+(`mask_suspect_wind` in `src/extract/_load_article_data.py`).
+
 ## Source
 
 Downloaded from the INMET open data portal:

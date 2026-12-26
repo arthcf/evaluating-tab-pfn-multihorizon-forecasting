@@ -3,6 +3,23 @@ import os
 import numpy as np
 import pandas as pd
 from sklearn.metrics import mean_squared_error, r2_score
+from sklearn.preprocessing import StandardScaler
+
+TEST_START = pd.Timestamp("2024-08-16")  # UTC, igual para todas as estações
+
+
+class FeatureScaler(StandardScaler):
+    """StandardScaler that leaves the sine and cosine columns as they are.
+
+    They already lie in [-1, 1]. Fitted on a few months, ``day_sin`` barely varies
+    and later months would reach about 20 standard deviations.
+    """
+
+    def fit(self, X, y=None):
+        super().fit(X)
+        cyclic = X.columns.str.contains("_sin|_cos")
+        self.mean_[cyclic], self.scale_[cyclic] = 0, 1
+        return self
 
 
 def show(fig, name, save_html=False, plots_dir="plots"):
@@ -119,12 +136,15 @@ def create_lag_features(df, window_size=1, lag_cols=None):
 def build_feature_pipeline(df, window_size, lag_cols=None):
     """Run the full feature-engineering pipeline.
 
+    The hour cosine is added here, not in :func:`create_temporal_features`, which
+    ``_feature_engineering.py`` also uses to reproduce Figure 5 of the paper.
+
     Order matters: cyclic time encodings -> amplitudes and gradients -> lags.
     The lag step must come last so that the derived columns can themselves be
     lagged when requested.
 
     Args:
-        df: raw DataFrame from :func:`load_mossoro_data`.
+        df: raw DataFrame from :func:`load_station_data`.
         window_size: lag window passed to :func:`create_lag_features`.
         lag_cols: columns to lag; the paper passes ``[TARGET_COL]``.
 
@@ -136,6 +156,8 @@ def build_feature_pipeline(df, window_size, lag_cols=None):
 
     # 1. Features temporais (precisam do Datetime)
     data = create_temporal_features(data)
+    data["hour_cos"] = np.cos(2 * np.pi * data["Datetime"].dt.hour / 24)
+    # data["day_cos"] = np.cos(2 * np.pi * data["Datetime"].dt.dayofyear / 365)
 
     # 2. Features derivadas (amplitudes e gradientes)
     data = create_derived_features(data)
@@ -182,6 +204,10 @@ def prepare_data_for_horizon(data, target_col, horizon):
 
     Implements the direct multi-horizon strategy: one independent model per
     horizon, with the target shifted by -h and the feature set held fixed.
+
+    The shift counts rows, so ``data`` must still have one row per hour, missing
+    values included: the target is then exactly h hours ahead. Incomplete rows are
+    dropped here, after the shift.
 
     Args:
         data: engineered DataFrame (output of :func:`build_feature_pipeline`).
@@ -237,3 +263,21 @@ def temporal_split(X, y, datetimes, train_ratio):
     dt_train, dt_test = datetimes.iloc[:split_idx], datetimes.iloc[split_idx:]
 
     return X_train, X_test, y_train, y_test, dt_train, dt_test
+
+
+def split_by_date(X, y, datetimes, horizon):
+    """Split at ``TEST_START``, the same date for every station.
+
+    Training targets are all observed before that date and test origins start on
+    it; the few rows whose target crosses the date are dropped.
+
+    Args:
+        X, y, datetimes: output of :func:`prepare_data_for_horizon`.
+        horizon: forecast horizon h in hours.
+
+    Returns:
+        tuple: ``(X_train, X_test, y_train, y_test, dt_train, dt_test)``.
+    """
+    train = datetimes + pd.Timedelta(hours=horizon) < TEST_START
+    test = datetimes >= TEST_START
+    return X[train], X[test], y[train], y[test], datetimes[train], datetimes[test]

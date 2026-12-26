@@ -2,9 +2,11 @@
 # =====================================================
 # OTIMIZAÇÃO DE HIPERPARÂMETROS
 # GridSearchCV + TimeSeriesSplit por modelo × horizonte
-# Salva resultados em model_configs/tuned/
+# Uso: python _hyperparams_tuning.py --station A309
+# Salva resultados em model_configs/stations/<estação>/
 # =====================================================
 
+import argparse
 import json
 import os
 import sys
@@ -18,7 +20,7 @@ from catboost import CatBoostRegressor
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 from sklearn.neural_network import MLPRegressor
-from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
 
 warnings.filterwarnings("ignore", category=UserWarning)
 
@@ -27,11 +29,12 @@ for _ in range(2):
     PROJECT_ROOT = os.path.dirname(PROJECT_ROOT)
 
 sys.path.append(os.path.join(PROJECT_ROOT, "src"))
-from extract._load_article_data import load_mossoro_data
+from extract._load_article_data import STATIONS, load_station_data
 from machine_learning.preprocesser import (
+    FeatureScaler,
     build_feature_pipeline,
     prepare_data_for_horizon,
-    temporal_split,
+    split_by_date,
 )
 
 # %%
@@ -39,14 +42,17 @@ from machine_learning.preprocesser import (
 # CONFIGURAÇÃO
 # =====================================================
 
+parser = argparse.ArgumentParser(allow_abbrev=False)
+parser.add_argument("--station", default="A318", choices=list(STATIONS))
+STATION = parser.parse_args([] if "ipykernel" in sys.modules else None).station  # no notebook, usa o padrão
+
 HORIZON = 1
-TRAIN_RATIO = 0.5
 TARGET_COL = "Vel. Vento (m/s)"
 CV_SPLITS = 3
 SCORING = "neg_root_mean_squared_error"
 FORCE_RERUN = False  # True para ignorar resultados existentes
 
-TUNED_DIR = os.path.join(PROJECT_ROOT, "model_configs", "tuned")
+TUNED_DIR = os.path.join(PROJECT_ROOT, "model_configs", "stations", STATION)
 
 MODELS = {
     "XGBoost": {
@@ -110,13 +116,13 @@ def grid_size(grid):
 # CARGA E PRÉ-PROCESSAMENTO
 # =====================================================
 
-df_mossoro = load_mossoro_data()
+df_station = load_station_data(STATION)
 
-wind_dir_rad = np.deg2rad(df_mossoro["Dir. Vento (m/s)"])
-df_mossoro["wind_sin_10m"] = np.sin(wind_dir_rad)
-df_mossoro["wind_cos_10m"] = np.cos(wind_dir_rad)
+wind_dir_rad = np.deg2rad(df_station["Dir. Vento (m/s)"])
+df_station["wind_sin_10m"] = np.sin(wind_dir_rad)
+df_station["wind_cos_10m"] = np.cos(wind_dir_rad)
 
-data = df_mossoro.copy()
+data = df_station.copy()
 if TARGET_COL == "Vel. Vento (m/s)":
     drop_columns = [
         "Raj. Vento (m/s)", "Dir. Vento (m/s)",
@@ -132,7 +138,6 @@ data["Datetime"] = pd.to_datetime(data["Datetime"])
 data = data.sort_values("Datetime").reset_index(drop=True)
 
 data = build_feature_pipeline(data, window_size=3, lag_cols=[TARGET_COL])
-data = data.dropna()
 
 print(f"Amostras: {len(data)} | Período: {data['Datetime'].min()} → {data['Datetime'].max()}")
 print(f"Features: {[c for c in data.columns if c != 'Datetime']}\n")
@@ -143,15 +148,19 @@ print(f"Features: {[c for c in data.columns if c != 'Datetime']}\n")
 # =====================================================
 
 os.makedirs(TUNED_DIR, exist_ok=True)
-tscv = TimeSeriesSplit(n_splits=CV_SPLITS)
+tscv = TimeSeriesSplit(n_splits=CV_SPLITS, gap=HORIZON)
 summary = []
 
 X, y, dt, feat_cols = prepare_data_for_horizon(data, TARGET_COL, HORIZON)
-X_train, _, y_train, _, _, _ = temporal_split(X, y, dt, TRAIN_RATIO)
+X_train, _, y_train, _, dt_train, _ = split_by_date(X, y, dt, HORIZON)
 
-scaler = StandardScaler()
-X_train_scaled = scaler.fit_transform(X_train)
 y_train_vec = y_train.values
+
+
+def with_scaler(model):
+    """Ajusta a escala dentro de cada fold, só com a parte de ajuste."""
+    return Pipeline([("scaler", FeatureScaler()), ("model", model)])
+
 
 print(f"HORIZONTE h={HORIZON} | Treino: {len(X_train)} amostras | Features: {len(feat_cols)}")
 print(f"{'='*60}")
@@ -169,10 +178,10 @@ for model_name, cfg in MODELS.items():
     n_candidates = grid_size(cfg["grid"])
     print(f"\n  {model_name}: {n_candidates} combinações × {CV_SPLITS} folds...")
 
-    estimator = cfg["estimator"]()
+    estimator = with_scaler(cfg["estimator"]())
     grid = GridSearchCV(
         estimator,
-        cfg["grid"],
+        {f"model__{k}": v for k, v in cfg["grid"].items()},
         cv=tscv,
         scoring=SCORING,
         n_jobs=-1,
@@ -181,17 +190,21 @@ for model_name, cfg in MODELS.items():
     )
 
     t0 = time.time()
-    grid.fit(X_train_scaled, y_train_vec)
+    grid.fit(X_train, y_train_vec)
     elapsed = time.time() - t0
 
     cv_results = pd.DataFrame(grid.cv_results_)
     cv_results = cv_results.sort_values("rank_test_score")
 
+    # Tira o prefixo do Pipeline: os nomes salvos são os que _train_article.py lê
+    cv_results["params"] = [{k.removeprefix("model__"): v for k, v in p.items()} for p in cv_results["params"]]
+    best_params = {k.removeprefix("model__"): v for k, v in grid.best_params_.items()}
+
     best_rmse = -grid.best_score_
     best_std = cv_results.iloc[0]["std_test_score"]
 
     print(f"  Best RMSE(CV): {best_rmse:.4f} ± {best_std:.4f} ({elapsed:.1f}s)")
-    print(f"  Best params: {grid.best_params_}")
+    print(f"  Best params: {best_params}")
 
     top5 = cv_results.head(5)[
         ["rank_test_score", "mean_test_score", "std_test_score",
@@ -212,7 +225,7 @@ for model_name, cfg in MODELS.items():
                 row["params"][k] = [int(x) if isinstance(x, (np.integer,)) else x for x in v]
 
     best_params_clean = {}
-    for k, v in grid.best_params_.items():
+    for k, v in best_params.items():
         if isinstance(v, (np.integer,)):
             best_params_clean[k] = int(v)
         elif isinstance(v, (np.floating,)):
@@ -237,7 +250,7 @@ for model_name, cfg in MODELS.items():
         "config": {
             "horizon": HORIZON,
             "scoring": SCORING,
-            "train_ratio": TRAIN_RATIO,
+            "train_end": str(dt_train.max()),
             "train_samples": len(X_train),
             "n_features": len(feat_cols),
             "feature_cols": feat_cols,
@@ -289,7 +302,7 @@ for model_name in MODELS:
         params = {**BASE_PARAMS.get(model_name, {}), **r["best_params"]}
         tuned_configs[model_name] = params
 
-out = os.path.join(PROJECT_ROOT, "model_configs", "models_tuned.json")
+out = os.path.join(TUNED_DIR, "models_tuned.json")
 with open(out, "w") as f:
     json.dump(tuned_configs, f, indent=2)
 print(f"Configs consolidadas → {out}")
@@ -302,7 +315,7 @@ print(f"Configs consolidadas → {out}")
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "tuning")
+PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "tuning", STATION)
 SAVE_HTML = True
 
 
@@ -341,7 +354,7 @@ for model_name in MODELS:
     # Default
     default_model = DEFAULT_MODELS[model_name]
     default_scores = cross_val_score(
-        default_model, X_train_scaled, y_train_vec,
+        with_scaler(default_model), X_train, y_train_vec,
         cv=tscv, scoring=SCORING,
     )
     default_rmse = -default_scores.mean()
@@ -351,7 +364,7 @@ for model_name in MODELS:
     tuned_model = MODELS[model_name]["estimator"]()
     tuned_model.set_params(**tuned_params)
     tuned_scores = cross_val_score(
-        tuned_model, X_train_scaled, y_train_vec,
+        with_scaler(tuned_model), X_train, y_train_vec,
         cv=tscv, scoring=SCORING,
     )
     tuned_rmse = -tuned_scores.mean()

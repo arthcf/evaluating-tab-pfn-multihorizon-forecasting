@@ -3,18 +3,60 @@ import os
 
 import pandas as pd
 
+STATIONS = {
+    "A318": "Mossoró/RN",
+    "A316": "Caicó/RN",
+    "A309": "Arcoverde/PE",
+    "A354": "Oeiras/PI",
+    "A206": "Chapadinha/MA",
+    "A355": "Coruripe/AL",
+    "A410": "Ilhéus/BA",
+    "F501": "Belo Horizonte - Cercadinho/MG",
+    "A898": "Campos Novos/SC",
+    "A827": "Bagé/RS",
+}
 
-def load_mossoro_data() -> pd.DataFrame:
-    """Load and concatenate the INMET hourly records for the Mossoró/RN station.
 
-    Reads the two raw CSV exports in ``data/`` (Aug 2023 – Aug 2024 and
-    Aug 2024 – Aug 2025). Both use the INMET export conventions: ``;`` as the
+def mask_suspect_wind(df):
+    """Blank speed, gust and direction in hours with a suspect wind record.
+
+    Same rule for every station: zero speed with non-zero direction, gust below
+    speed, values out of range (WMO guidelines, Zahumensky 2004), or the same
+    value for 6 h or more (their persistence test, adapted to hourly data).
+    """
+    cols = ["Vel. Vento (m/s)", "Raj. Vento (m/s)", "Dir. Vento (m/s)"]
+    vel, raj, direcao = (df[c] for c in cols)
+
+    def travado(s):
+        return s.notna() & (s.groupby((s != s.shift()).cumsum()).transform("size") >= 6)
+
+    suspeito = (
+        ((vel == 0) & (direcao > 0))
+        | (raj < vel)
+        | (vel > 75) | (raj > 75) | (direcao > 360) | (direcao < 0)
+        | travado(vel) | travado(raj) | (travado(direcao) & (vel > 0.1))
+    )
+    df.loc[suspeito, cols] = float("nan")
+    print(f"  - Horas com vento suspeito descartadas: {suspeito.sum()}")
+    return df
+
+
+def load_station_data(station="A318") -> pd.DataFrame:
+    """Load and concatenate the INMET hourly records of one station.
+
+    Mossoró (A318) reads the two raw CSV exports in ``data/`` (Aug 2023 – Aug 2024
+    and Aug 2024 – Aug 2025); the other stations read ``data/stations/<code>.csv``,
+    in the same format. All use the INMET export conventions: ``;`` as the
     field delimiter, ``,`` as the decimal separator, dates as ``DD/MM/YYYY`` and
     hours as four-digit UTC strings (``HHMM``).
 
-    The two files are concatenated, sorted chronologically and de-duplicated on
+    The files are concatenated, sorted chronologically and de-duplicated on
     the timestamp, then ``Data`` and ``Hora (UTC)`` are collapsed into a single
-    ``Datetime`` column placed first.
+    ``Datetime`` column placed first. Suspect wind records become missing values
+    (:func:`mask_suspect_wind`).
+
+    Args:
+        station: INMET code, a key of ``STATIONS``.
 
     Returns:
         pd.DataFrame: hourly observations indexed by position, with ``Datetime``
@@ -33,16 +75,18 @@ def load_mossoro_data() -> pd.DataFrame:
         "inmet-mossoro-2023-2024.csv",
         "inmet-mossoro-2024-2025.csv",
     ]
+    if station != "A318":
+        nomes_dos_arquivos = [os.path.join("stations", f"{station}.csv")]
 
     # 4. Cria o caminho completo e absoluto para cada arquivo
-    arquivos_mossoro = [
+    arquivos = [
         os.path.join(raiz_do_projeto, "data", nome) for nome in nomes_dos_arquivos
     ]
 
     lista_de_dfs = []
-    print("Iniciando o carregamento dos dados da estação de Mossoró...")
+    print(f"Iniciando o carregamento dos dados da estação {station} ({STATIONS[station]})...")
 
-    for arquivo in arquivos_mossoro:
+    for arquivo in arquivos:
         if not os.path.exists(arquivo):
             print(f"Aviso: O arquivo {arquivo} não foi encontrado. Pulando...")
             continue
@@ -74,7 +118,7 @@ def load_mossoro_data() -> pd.DataFrame:
 
     if not lista_de_dfs:
         print(
-            "Nenhum arquivo de Mossoró foi processado. Retornando DataFrame vazio."
+            "Nenhum arquivo da estação foi processado. Retornando DataFrame vazio."
         )
         return pd.DataFrame()
 
@@ -97,13 +141,18 @@ def load_mossoro_data() -> pd.DataFrame:
         cols = ["Datetime"] + [col for col in df.columns if col != "Datetime"]
         return df[cols]
 
-    final_df = fix_datetime(df_final)
-    print("\nCarregamento de Mossoró concluído com sucesso.")
+    final_df = mask_suspect_wind(fix_datetime(df_final))
+    print("\nCarregamento concluído com sucesso.")
     print(
         f"  - Shape final do DataFrame: ({final_df.shape[0]} linhas, {df_final.shape[1]} colunas)"
     )
 
     return final_df
+
+
+def load_mossoro_data() -> pd.DataFrame:
+    """Load the Mossoró/RN station, as in the submitted paper."""
+    return load_station_data("A318")
 
 
 if __name__ == "__main__":

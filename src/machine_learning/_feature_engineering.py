@@ -44,7 +44,7 @@ PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "feature_engineering")
 # Figuras 5 e 6 do artigo (matplotlib, 300 dpi)
 ARTICLE_DIR = os.path.join(PROJECT_ROOT, "results", "figures")
 os.makedirs(ARTICLE_DIR, exist_ok=True)
-SAVE_ARTICLE = True
+SAVE_ARTICLE = False  # True regrava as figuras publicadas
 
 
 def show(fig, name):

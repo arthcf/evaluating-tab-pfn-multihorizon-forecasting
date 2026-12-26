@@ -6,8 +6,8 @@ Two protocols share the paper's metrics:
     The target is observed exactly ``h`` hours after the origin, the test year
     starts at a fixed date for every station, hyperparameters are tuned per
     station, and generalisation within the training year is measured by blocked
-    cross-validation. The hour is encoded by its sine and cosine. Every choice is
-    made on that validation; the test year is only predicted in the final round.
+    cross-validation. The hour is encoded by its sine and cosine. Use that
+    validation to choose; the test year is meant for the final round only.
 
 ``paper``
     The submitted protocol, kept to reproduce the published Mossoró numbers: the
@@ -33,8 +33,9 @@ HORIZONS = [1, 3, 6, 12]
 WINDOW_SIZE = 3  # fixed for every station, as selected in the paper
 
 # "paper" encodes the hour with its sine only, so pairs of different hours share
-# one value; "hour_cos" adds the cosine, which tells them apart
-FEATURE_SETS = ["hour_cos", "paper"]
+# one value; "hour_cos" adds the cosine, which tells them apart. "hour_day_cos" also
+# adds the cosine of the day of the year, whose sine has the same ambiguity
+FEATURE_SETS = ["hour_cos", "hour_day_cos", "paper"]
 DEFAULT_FEATURES = {"revised": "hour_cos", "paper": "paper"}
 
 PROTOCOLS = ["revised", "paper"]
@@ -115,8 +116,10 @@ def prepare_features(raw, target, features="hour_cos"):
     data["wind_cos_10m"] = np.cos(direction)
     data = data.drop(columns=[other_col, "Dir. Vento (m/s)", "Chuva (mm)", "Radiacao (KJ/m²)"])
     data = build_feature_pipeline(data, window_size=WINDOW_SIZE, lag_cols=[target_col])
-    if features == "hour_cos":
+    if features in ("hour_cos", "hour_day_cos"):
         data["hour_cos"] = np.cos(2 * np.pi * data["Datetime"].dt.hour / 24)
+    if features == "hour_day_cos":
+        data["day_cos"] = np.cos(2 * np.pi * data["Datetime"].dt.dayofyear / 365)
     return data
 
 

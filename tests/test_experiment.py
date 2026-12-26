@@ -16,8 +16,10 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from extract.stations import STATIONS, WIND_COLUMNS, flag_suspect_wind, load_station_data  # noqa: E402
 from machine_learning import run_experiment  # noqa: E402
+from machine_learning.compare_validation import change_in_validation_rmse  # noqa: E402
 from machine_learning.experiment import (  # noqa: E402
     CV_FOLDS,
+    FEATURE_SETS,
     HORIZONS,
     TARGETS,
     TEST_START,
@@ -308,7 +310,29 @@ class FeatureSets(unittest.TestCase):
         pd.testing.assert_frame_equal(extended.drop(columns="hour_cos"), base)
         self.assertLess(len(base["hour_sin"].round(9).unique()), 24)
         self.assertEqual(len(extended[["hour_sin", "hour_cos"]].round(9).drop_duplicates()), 24)
-        self.assertNotEqual(tuned_params_path("A318"), tuned_params_path("A318", features="paper"))
+
+    def test_day_cos_tells_opposite_seasons_apart(self):
+        raw, _ = quiet(load_station_data, "A318")
+        hour = quiet(prepare_features, raw, "ws")
+        both = quiet(prepare_features, raw, "ws", "hour_day_cos")
+        pd.testing.assert_frame_equal(both.drop(columns="day_cos"), hour)
+        days = raw["Datetime"].dt.dayofyear.nunique()
+        self.assertLess(len(both["day_sin"].round(9).unique()), days)
+        self.assertGreaterEqual(len(both[["day_sin", "day_cos"]].round(9).drop_duplicates()), 365)
+
+    def test_each_set_has_its_own_folder(self):
+        self.assertEqual(len({tuned_params_path("A318", features=f) for f in FEATURE_SETS}), len(FEATURE_SETS))
+
+    def test_comparison_pairs_the_same_cases(self):
+        def table(rmse):
+            rows = [("A318", "ws", 1, model, value) for model, value in rmse.items()]
+            return pd.DataFrame(rows, columns=["Estacao", "Alvo", "Horizonte", "Modelo", "RMSE_val"])
+
+        change = change_in_validation_rmse(
+            table({"Ridge": 2.0, "CatBoost": 1.0, "Climatology": 1.0}), table({"CatBoost": 0.9, "Climatology": 1.0})
+        )
+        self.assertEqual(list(change.index.get_level_values("Modelo")), ["CatBoost"])
+        self.assertAlmostEqual(change.iloc[0], -10)
 
 
 if __name__ == "__main__":

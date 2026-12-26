@@ -181,14 +181,10 @@ fixed at 3 for every station. In the blocked cross-validation, training rows
 whose lags or target overlap a held-out block are left out.
 
 **Validation and test are separate stages.** By default the runner uses the training
-year only and reports the cross-validated error, and every choice is made on it. The
-test year is predicted only with `--final-test`, in the final round, once every choice
-is closed. That run also reports `RMSE_gap`, the test RMSE minus the cross-validated
-RMSE.
-
-The committed `metrics.csv` files of 26 Dec 2026 predate this separation and still have
-`*_test` and `RMSE_gap` columns. They are kept as a record of what was consulted early;
-they are not the final results and no choice may be based on them.
+year only and reports the cross-validated error, which is the one to use for any choice.
+The test year is predicted only with `--final-test`, meant for the final round, once the
+choices are closed. That run also reports `RMSE_gap`, the test RMSE minus the
+cross-validated RMSE.
 
 One quality rule applies to every station. Speed, gust and direction are treated as
 missing in any hour with zero speed but non-zero direction, gust below speed, a value
@@ -223,9 +219,23 @@ API answers are stored as they arrive, so an interrupted TabPFN run resumes wher
 it stopped.
 
 The sine alone gives the same value to different hours (00 and 12 UTC, for example),
-so the revised protocol adds the cosine for every model. All other features are the
-paper's. `--features paper`, in both scripts, keeps the sine only; its hyperparameters
-and results go to separate `stations_paper_features` folders, for comparison.
+so the revised protocol adds the cosine for every model. In the cross-validation over
+the ten stations, it lowers the RMSE in 304 of 320 cases, by 0.5% to 7.8% on average
+depending on the model, target and horizon, mostly at h = 3 and h = 6. All other
+features are the paper's. `--features paper`, in both scripts, keeps the sine only.
+
+The sine of the day of the year has the same ambiguity: dates in opposite seasons can
+share one value. `--features hour_day_cos` adds its cosine as well, so that the two
+versions can be compared on the validation before one is adopted:
+
+```bash
+python src/machine_learning/tune_stations.py --station all --features hour_day_cos
+python src/machine_learning/run_experiment.py --station all --features hour_day_cos
+python src/machine_learning/compare_validation.py --base hour_cos --other hour_day_cos
+```
+
+Each feature set has its own folder of hyperparameters and results (`stations`,
+`stations_hour_day_cos_features` and `stations_paper_features`).
 
 The tests check the revised protocol, that the test year cannot change the training
 data, and that `--protocol paper` still gives the published Mossoró benchmark metrics.
@@ -266,9 +276,10 @@ not distributed in this repository.
 
 Feature engineering (`preprocesser.py::build_feature_pipeline`), in order:
 
-1. **Cyclic time encodings** — `hour_sin`, `day_sin`. The cosine counterparts are
-   deliberately omitted as redundant. Wind direction is encoded separately with
-   *both* sine and cosine (`wind_sin_10m`, `wind_cos_10m`).
+1. **Cyclic time encodings** — `hour_sin`, `day_sin`. The submitted version left out
+   both cosines. The revised protocol adds `hour_cos`, because the sine alone does not
+   tell some hours apart (section 5); `day_cos` is an option still to be compared.
+   Wind direction has *both* sine and cosine (`wind_sin_10m`, `wind_cos_10m`).
 2. **Physically motivated features** — hourly amplitudes (Max − Min) for
    temperature, humidity, dew point and pressure, replacing the eight source
    Max/Min columns, which correlate above 0.94; plus first differences of

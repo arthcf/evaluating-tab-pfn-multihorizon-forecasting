@@ -184,6 +184,7 @@ columns of the submitted version.
 | Target | *h* rows ahead | exactly *h* hours ahead |
 | Split | 50/50 by row count | 16 Aug 2024 00 UTC for every station |
 | Tuning | Mossoró | per station, same grids |
+| Scaling in tuning | fit once, before the folds | fit inside each fold |
 | Hour of the day | sine | sine and cosine |
 | Error inside the training year | in-sample | validation with `TimeSeriesSplit` |
 | TabPFN | version chosen by the server | TabPFN-3.5 (main), TabPFN-3 and TabPFN-4, named in the request |

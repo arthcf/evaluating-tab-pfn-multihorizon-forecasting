@@ -20,6 +20,7 @@ from catboost import CatBoostRegressor
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 from sklearn.neural_network import MLPRegressor
+from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -153,9 +154,13 @@ summary = []
 X, y, dt, feat_cols = prepare_data_for_horizon(data, TARGET_COL, HORIZON)
 X_train, _, y_train, _, dt_train, _ = split_by_date(X, y, dt, HORIZON)
 
-scaler = StandardScaler()
-X_train_scaled = scaler.fit_transform(X_train)
 y_train_vec = y_train.values
+
+
+def with_scaler(model):
+    """Ajusta a escala dentro de cada fold, só com a parte de ajuste."""
+    return Pipeline([("scaler", StandardScaler()), ("model", model)])
+
 
 print(f"HORIZONTE h={HORIZON} | Treino: {len(X_train)} amostras | Features: {len(feat_cols)}")
 print(f"{'='*60}")
@@ -173,10 +178,10 @@ for model_name, cfg in MODELS.items():
     n_candidates = grid_size(cfg["grid"])
     print(f"\n  {model_name}: {n_candidates} combinações × {CV_SPLITS} folds...")
 
-    estimator = cfg["estimator"]()
+    estimator = with_scaler(cfg["estimator"]())
     grid = GridSearchCV(
         estimator,
-        cfg["grid"],
+        {f"model__{k}": v for k, v in cfg["grid"].items()},
         cv=tscv,
         scoring=SCORING,
         n_jobs=-1,
@@ -185,17 +190,21 @@ for model_name, cfg in MODELS.items():
     )
 
     t0 = time.time()
-    grid.fit(X_train_scaled, y_train_vec)
+    grid.fit(X_train, y_train_vec)
     elapsed = time.time() - t0
 
     cv_results = pd.DataFrame(grid.cv_results_)
     cv_results = cv_results.sort_values("rank_test_score")
 
+    # Tira o prefixo do Pipeline: os nomes salvos são os que _train_article.py lê
+    cv_results["params"] = [{k.removeprefix("model__"): v for k, v in p.items()} for p in cv_results["params"]]
+    best_params = {k.removeprefix("model__"): v for k, v in grid.best_params_.items()}
+
     best_rmse = -grid.best_score_
     best_std = cv_results.iloc[0]["std_test_score"]
 
     print(f"  Best RMSE(CV): {best_rmse:.4f} ± {best_std:.4f} ({elapsed:.1f}s)")
-    print(f"  Best params: {grid.best_params_}")
+    print(f"  Best params: {best_params}")
 
     top5 = cv_results.head(5)[
         ["rank_test_score", "mean_test_score", "std_test_score",
@@ -216,7 +225,7 @@ for model_name, cfg in MODELS.items():
                 row["params"][k] = [int(x) if isinstance(x, (np.integer,)) else x for x in v]
 
     best_params_clean = {}
-    for k, v in grid.best_params_.items():
+    for k, v in best_params.items():
         if isinstance(v, (np.integer,)):
             best_params_clean[k] = int(v)
         elif isinstance(v, (np.floating,)):
@@ -345,7 +354,7 @@ for model_name in MODELS:
     # Default
     default_model = DEFAULT_MODELS[model_name]
     default_scores = cross_val_score(
-        default_model, X_train_scaled, y_train_vec,
+        with_scaler(default_model), X_train, y_train_vec,
         cv=tscv, scoring=SCORING,
     )
     default_rmse = -default_scores.mean()
@@ -355,7 +364,7 @@ for model_name in MODELS:
     tuned_model = MODELS[model_name]["estimator"]()
     tuned_model.set_params(**tuned_params)
     tuned_scores = cross_val_score(
-        tuned_model, X_train_scaled, y_train_vec,
+        with_scaler(tuned_model), X_train, y_train_vec,
         cv=tscv, scoring=SCORING,
     )
     tuned_rmse = -tuned_scores.mean()

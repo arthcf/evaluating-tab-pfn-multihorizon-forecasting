@@ -1,17 +1,17 @@
 """Station-independent building blocks of the multi-station experiment.
 
-Two protocols share the paper's features and metrics:
+Two protocols share the paper's metrics:
 
 ``revised`` (default)
     The target is observed exactly ``h`` hours after the origin, the test year
     starts at a fixed date for every station, hyperparameters are tuned per
     station, and generalisation within the training year is measured by blocked
-    cross-validation.
+    cross-validation. The hour is encoded by its sine and cosine.
 
 ``paper``
     The submitted protocol, kept to reproduce the published Mossoró numbers: the
     target is ``h`` rows ahead, the split is 50/50 by row count, and the training
-    error is measured in-sample.
+    error is measured in-sample. The hour is encoded by its sine only.
 """
 
 import hashlib
@@ -31,8 +31,10 @@ TARGETS = {"ws": "Vel. Vento (m/s)", "raj": "Raj. Vento (m/s)"}
 HORIZONS = [1, 3, 6, 12]
 WINDOW_SIZE = 3  # fixed for every station, as selected in the paper
 
-# "paper" encodes the hour with its sine only; "hour_cos" adds the cosine
-FEATURE_SETS = ["paper", "hour_cos"]
+# "paper" encodes the hour with its sine only, so pairs of different hours share
+# one value; "hour_cos" adds the cosine, which tells them apart
+FEATURE_SETS = ["hour_cos", "paper"]
+DEFAULT_FEATURES = {"revised": "hour_cos", "paper": "paper"}
 
 PROTOCOLS = ["revised", "paper"]
 TEST_START = pd.Timestamp("2024-08-16 00:00")  # UTC, revised protocol
@@ -74,18 +76,18 @@ class Samples:
         return Samples(*(part[mask].reset_index(drop=True) for part in parts))
 
 
-def stations_folder(features="paper"):
+def stations_folder(features="hour_cos"):
     """Folder name that keeps the results of each feature set apart."""
-    return "stations" if features == "paper" else f"stations_{features}"
+    return "stations" if features == "hour_cos" else f"stations_{features}_features"
 
 
-def tuned_params_path(station, protocol="revised", features="paper"):
+def tuned_params_path(station, protocol="revised", features="hour_cos"):
     if protocol == "paper":
         return os.path.join(PROJECT_ROOT, "model_configs", "models_tuned.json")
     return os.path.join(PROJECT_ROOT, "model_configs", stations_folder(features), station, "models_tuned.json")
 
 
-def load_tuned_params(station, protocol="revised", features="paper"):
+def load_tuned_params(station, protocol="revised", features="hour_cos"):
     path = tuned_params_path(station, protocol, features)
     if not os.path.exists(path):
         raise FileNotFoundError(
@@ -95,8 +97,8 @@ def load_tuned_params(station, protocol="revised", features="paper"):
         return json.load(f)
 
 
-def prepare_features(raw, target, features="paper"):
-    """Turn a raw station series into the paper's feature table for one target.
+def prepare_features(raw, target, features="hour_cos"):
+    """Turn a raw station series into the feature table for one target.
 
     The table keeps every hour of the series, including those with missing
     values, so that lags and targets can be taken by position.

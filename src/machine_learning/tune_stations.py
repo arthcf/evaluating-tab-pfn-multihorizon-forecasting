@@ -1,6 +1,6 @@
 """Tune the four benchmarks for each station under the revised protocol.
 
-    python src/machine_learning/tune_stations.py --station A316 A330
+    python src/machine_learning/tune_stations.py --station A316 A309
     python src/machine_learning/tune_stations.py --station all
 
 Uses the paper's grids and criterion (wind speed, h = 1, 3-fold TimeSeriesSplit,
@@ -73,7 +73,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--station", nargs="+", required=True, choices=[*STATIONS, "all"])
     parser.add_argument("--models", nargs="+", default=TUNED_MODELS, choices=TUNED_MODELS)
-    parser.add_argument("--features", default="paper", choices=FEATURE_SETS)
+    parser.add_argument("--features", default="hour_cos", choices=FEATURE_SETS)
     parser.add_argument("--force", action="store_true", help="tune again even if results exist")
     args = parser.parse_args(argv)
 

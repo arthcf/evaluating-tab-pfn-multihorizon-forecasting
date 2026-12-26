@@ -28,6 +28,7 @@ from extract.stations import STATIONS, load_station_data
 from machine_learning.experiment import (
     CV_BLOCK,
     CV_FOLDS,
+    DEFAULT_FEATURES,
     FEATURE_SETS,
     HORIZONS,
     PROJECT_ROOT,
@@ -60,15 +61,17 @@ def parse_args(argv=None):
     parser.add_argument("--target", nargs="+", default=list(TARGETS), choices=list(TARGETS))
     parser.add_argument("--models", nargs="+", default=[*REFERENCE_MODELS, *TUNED_MODELS], choices=MODELS)
     parser.add_argument("--protocol", default="revised", choices=PROTOCOLS)
-    parser.add_argument("--features", default="paper", choices=FEATURE_SETS)
+    parser.add_argument("--features", choices=FEATURE_SETS, help="default: hour_cos, or paper with --protocol paper")
     parser.add_argument("--no-validation", action="store_true", help="skip the blocked cross-validation")
-    parser.add_argument("--no-masks", action="store_true", help="ignore data/stations/masks.csv")
+    parser.add_argument("--no-quality-control", action="store_true", help="keep the wind records flagged as suspect")
     parser.add_argument("--tabpfn-model", default=TABPFN_MODEL, help="model requested from the API (default: TabPFN-3)")
     parser.add_argument("--estimate-only", action="store_true", help="price the TabPFN requests and stop")
     parser.add_argument("--output-dir", help="default: a folder in results/ per protocol and feature set")
     args = parser.parse_args(argv)
     if args.estimate_only and args.models != [TABPFN]:
         parser.error("--estimate-only needs --models TabPFN")
+    if args.features is None:
+        args.features = DEFAULT_FEATURES[args.protocol]
     if args.features != "paper" and args.protocol == "paper":
         parser.error("--protocol paper only has the paper's features")
     if args.output_dir is None:
@@ -187,7 +190,7 @@ def main(argv=None):
     if args.protocol == "paper" or args.no_validation:
         validation = None
     for station in args.station:
-        raw, n_masked = load_station_data(station, apply_masks=not args.no_masks)
+        raw, n_masked = load_station_data(station, quality_control=not args.no_quality_control)
         for target in args.target:
             data = prepare_features(raw, target, args.features)
             partitions = {

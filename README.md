@@ -165,8 +165,7 @@ Requires both targets from step 3 to be present.
 ### 5. Ten stations, revised protocol
 
 Steps 1 to 4 reproduce the paper's Mossoró results. The multi-station experiment
-covers the ten stations in `src/extract/stations.py`, with the same features and
-metrics, two reference forecasts (persistence and a month-by-hour climatology
+covers the ten stations in `src/extract/stations.py`, with the same metrics, two reference forecasts (persistence and a month-by-hour climatology
 computed on the training year) and a revised protocol:
 
 | Item | Paper (`--protocol paper`) | Revised (default) |
@@ -174,12 +173,21 @@ computed on the training year) and a revised protocol:
 | Target | value *h* rows ahead | value observed exactly *h* hours ahead |
 | Split | 50/50 by row count | test origins from 16 Aug 2024 00 UTC; training targets end before it |
 | Tuning | Mossoró only, scaler fitted before cross-validation | per station, scaler refitted in each fold |
+| Hour of the day | sine only | sine and cosine |
 | Error on the training year | in-sample | 4-fold blocked cross-validation, 7-day blocks |
 
 Tuning still uses the paper's grids, at h = 1 on wind speed. The lag window is
 fixed at 3 for every station. In the blocked cross-validation, training rows
 whose lags or target overlap a held-out block are left out; `RMSE_gap` is the
 test RMSE minus the cross-validated RMSE.
+
+One quality rule applies to every station. Speed, gust and direction are treated as
+missing in any hour with zero speed but non-zero direction, gust below speed, a value
+outside 0–75 m/s or 0–360°, or the same value for 6 h or more. The first three checks
+follow the WMO guidelines for automatic weather stations (Zahumenský, 2004); the last
+adapts their persistence test to hourly data. The rule flags 22 h in Arcoverde and 6 h
+each in Chapadinha and Bagé, and none in the other seven stations. It cannot tell a true
+calm from a failed sensor, so it drops both. `--no-quality-control` turns it off.
 
 ```bash
 python src/machine_learning/tune_stations.py --station all
@@ -200,8 +208,10 @@ the model requested and the metadata returned by the server) and
 API answers are stored as they arrive, so an interrupted TabPFN run resumes where
 it stopped.
 
-`--features hour_cos`, in both scripts, adds the cosine of the hour for every
-model. Its hyperparameters and results go to separate `stations_hour_cos` folders.
+The sine alone gives the same value to different hours (00 and 12 UTC, for example),
+so the revised protocol adds the cosine for every model. All other features are the
+paper's. `--features paper`, in both scripts, keeps the sine only; its hyperparameters
+and results go to separate `stations_paper_features` folders, for comparison.
 
 The tests check the revised protocol and that `--protocol paper` still gives the
 published Mossoró benchmark metrics:

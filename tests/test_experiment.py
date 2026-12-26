@@ -14,7 +14,7 @@ import pandas as pd
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
-from extract.stations import STATIONS, load_station_data  # noqa: E402
+from extract.stations import STATIONS, WIND_COLUMNS, flag_suspect_wind, load_station_data  # noqa: E402
 from machine_learning import run_experiment  # noqa: E402
 from machine_learning.experiment import (  # noqa: E402
     CV_FOLDS,
@@ -49,19 +49,44 @@ class StationData(unittest.TestCase):
                 self.assertTrue((df["Datetime"].diff().dropna() == pd.Timedelta(hours=1)).all())
                 self.assertTrue(all(pd.api.types.is_numeric_dtype(df[c]) for c in columns[1:]))
 
-    def test_mask_blanks_the_stuck_anemometer(self):
-        raw, none_masked = load_station_data("A330", apply_masks=False)
-        masked, n_masked = load_station_data("A330")
-        self.assertEqual((none_masked, n_masked), (0, 122))
-        added = masked["Vel. Vento (m/s)"].isna() & raw["Vel. Vento (m/s)"].notna()
-        self.assertEqual(int(added.sum()), 122)
-        self.assertTrue((raw.loc[added, "Vel. Vento (m/s)"] == 0).all())
+    def test_each_quality_check_flags_only_its_own_case(self):
+        hours = 24
+        speed = pd.Series(np.linspace(1, 3, hours))
+        df = pd.DataFrame(dict(zip(WIND_COLUMNS, [speed, speed + 2, speed * 50])))
+        self.assertFalse(flag_suspect_wind(df).any(axis=None))
+        df.loc[2, WIND_COLUMNS[0]] = 0
+        df.loc[4, WIND_COLUMNS[1]] = 0.5
+        df.loc[6, WIND_COLUMNS[2]] = 400
+        df.loc[10:15, WIND_COLUMNS[1]] = 5
+        df.loc[17:21, WIND_COLUMNS[1]] = 6
+        flags = flag_suspect_wind(df)
+        found = {name: list(np.flatnonzero(flags[name])) for name in flags}
+        self.assertEqual(
+            found,
+            {
+                "zero_speed_with_direction": [2],
+                "gust_below_speed": [4],
+                "out_of_range": [6],
+                "stuck_value": list(range(10, 16)),
+            },
+        )
+
+    def test_flagged_hours_are_blank_and_the_paper_station_is_untouched(self):
+        expected = {"A309": 22, "A206": 6, "A827": 6}
+        for code in STATIONS:
+            with self.subTest(code):
+                raw, _ = quiet(load_station_data, code, quality_control=False)
+                clean, n_flagged = quiet(load_station_data, code)
+                self.assertEqual(n_flagged, expected.get(code, 0))
+                flagged = flag_suspect_wind(raw).any(axis=1)
+                self.assertTrue(clean.loc[flagged, WIND_COLUMNS].isna().all(axis=None))
+                pd.testing.assert_frame_equal(clean[~flagged], raw[~flagged])
 
 
 class RevisedProtocol(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # Campos Novos has the most scattered gaps of the ten stations
+        # Campos Novos has gaps scattered over both years
         cls.raw, _ = quiet(load_station_data, "A898")
         cls.observed = cls.raw.set_index("Datetime")[TARGETS["ws"]]
         cls.data = quiet(prepare_features, cls.raw, "ws")
@@ -219,10 +244,12 @@ class TabPFNRunner(unittest.TestCase):
 class FeatureSets(unittest.TestCase):
     def test_hour_cos_only_adds_one_column(self):
         raw, _ = quiet(load_station_data, "A318")
-        base = quiet(prepare_features, raw, "ws")
-        extended = quiet(prepare_features, raw, "ws", "hour_cos")
+        base = quiet(prepare_features, raw, "ws", "paper")
+        extended = quiet(prepare_features, raw, "ws")
         pd.testing.assert_frame_equal(extended.drop(columns="hour_cos"), base)
-        self.assertNotEqual(tuned_params_path("A318"), tuned_params_path("A318", features="hour_cos"))
+        self.assertLess(len(base["hour_sin"].round(9).unique()), 24)
+        self.assertEqual(len(extended[["hour_sin", "hour_cos"]].round(9).drop_duplicates()), 24)
+        self.assertNotEqual(tuned_params_path("A318"), tuned_params_path("A318", features="paper"))
 
 
 if __name__ == "__main__":

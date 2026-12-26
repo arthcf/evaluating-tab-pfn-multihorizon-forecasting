@@ -13,7 +13,11 @@ from extract._load_article_data import load_mossoro_data
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
 STATIONS_DIR = os.path.join(DATA_DIR, "stations")
-MASKS_PATH = os.path.join(STATIONS_DIR, "masks.csv")
+
+# Wind quality control
+WIND_COLUMNS = ["Vel. Vento (m/s)", "Raj. Vento (m/s)", "Dir. Vento (m/s)"]
+MAX_WIND = 75  # m/s
+STUCK_HOURS = 6
 
 PAPER_STATION = "A318"
 
@@ -30,7 +34,7 @@ STATIONS = {
     for s in [
         Station("A318", "Mossoró", "RN"),
         Station("A316", "Caicó", "RN"),
-        Station("A330", "Paulistana", "PI"),
+        Station("A309", "Arcoverde", "PE"),
         Station("A354", "Oeiras", "PI"),
         Station("A206", "Chapadinha", "MA"),
         Station("A355", "Coruripe", "AL"),
@@ -50,17 +54,40 @@ def _read_inmet_csv(path):
     return df.sort_values("Datetime").drop_duplicates("Datetime").reset_index(drop=True)
 
 
-def _apply_masks(df, code):
-    masks = pd.read_csv(MASKS_PATH, sep=";", parse_dates=["start_utc", "end_utc"])
-    n_masked = 0
-    for mask in masks[masks["station"] == code].itertuples():
-        rows = df["Datetime"].between(mask.start_utc, mask.end_utc)
-        df.loc[rows, mask.columns.split("|")] = float("nan")
-        n_masked += int(rows.sum())
-    return df, n_masked
+def _repeated(values, hours):
+    """Flag values that stay identical for at least ``hours`` consecutive hours."""
+    run = (values != values.shift()).cumsum()
+    return values.notna() & (values.groupby(run).transform("size") >= hours)
 
 
-def load_station_data(code, apply_masks=True):
+def flag_suspect_wind(df):
+    """Flag the hours whose wind record is suspect, with one rule for all stations.
+
+    The first three checks follow the WMO guidelines for automatic stations
+    (Zahumensky, 2004). The last one adapts their persistence test to hourly data.
+    No station records zero direction with zero speed, so the first check cannot
+    tell a true calm from a failure and drops both.
+
+    Args:
+        df: hourly series without missing timestamps.
+
+    Returns:
+        DataFrame: one boolean column per check, aligned with ``df``.
+    """
+    speed, gust, direction = (df[column] for column in WIND_COLUMNS)
+    return pd.DataFrame(
+        {
+            "zero_speed_with_direction": (speed == 0) & direction.notna() & (direction != 0),
+            "gust_below_speed": gust < speed,
+            "out_of_range": (speed > MAX_WIND) | (gust > MAX_WIND) | (direction > 360) | (direction < 0),
+            "stuck_value": _repeated(speed, STUCK_HOURS)
+            | _repeated(gust, STUCK_HOURS)
+            | (_repeated(direction, STUCK_HOURS) & (speed > 0.1)),
+        }
+    )
+
+
+def load_station_data(code, quality_control=True):
     """Load the hourly series of one station.
 
     A318 is read from the two CSVs used in the paper, so that its published
@@ -69,8 +96,8 @@ def load_station_data(code, apply_masks=True):
 
     Args:
         code: INMET station code, a key of :data:`STATIONS`.
-        apply_masks: blank the suspicious periods listed in
-            ``data/stations/masks.csv``, before any lag or target is built.
+        quality_control: blank speed, gust and direction in the hours flagged by
+            :func:`flag_suspect_wind`, before any lag or target is built.
 
     Returns:
         tuple: ``(df, n_masked)``. ``df`` has a datetime64 ``Datetime`` column
@@ -87,4 +114,8 @@ def load_station_data(code, apply_masks=True):
     else:
         df = _read_inmet_csv(os.path.join(STATIONS_DIR, f"{code}.csv"))
 
-    return _apply_masks(df, code) if apply_masks else (df, 0)
+    if not quality_control:
+        return df, 0
+    flagged = flag_suspect_wind(df).any(axis=1)
+    df.loc[flagged, WIND_COLUMNS] = float("nan")
+    return df, int(flagged.sum())

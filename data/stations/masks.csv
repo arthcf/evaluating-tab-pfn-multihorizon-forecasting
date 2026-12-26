@@ -1,2 +1,0 @@
-station;start_utc;end_utc;columns;reason
-A330;2024-12-10 16:00;2024-12-15 17:00;Vel. Vento (m/s)|Raj. Vento (m/s)|Dir. Vento (m/s);122 consecutive hours of zero wind speed while direction kept varying: probable stuck anemometer

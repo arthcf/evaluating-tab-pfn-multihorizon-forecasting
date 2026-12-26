@@ -16,7 +16,7 @@ same format. They come from the annual files of the INMET portal, downloaded on
 
 Suspect wind records stay in the files. The loader turns them into missing values
 before lags and targets are built, with one rule for every station
-(`flag_suspect_wind` in `src/extract/stations.py`).
+(`mask_suspect_wind` in `src/extract/_load_article_data.py`).
 
 ## Source
 

@@ -2,9 +2,11 @@
 # =====================================================
 # OTIMIZAÇÃO DE HIPERPARÂMETROS
 # GridSearchCV + TimeSeriesSplit por modelo × horizonte
-# Salva resultados em model_configs/tuned/
+# Uso: python _hyperparams_tuning.py --station A309
+# Salva resultados em model_configs/stations/<estação>/
 # =====================================================
 
+import argparse
 import json
 import os
 import sys
@@ -27,48 +29,72 @@ for _ in range(2):
     PROJECT_ROOT = os.path.dirname(PROJECT_ROOT)
 
 sys.path.append(os.path.join(PROJECT_ROOT, "src"))
-from extract._load_article_data import load_mossoro_data
+from extract._load_article_data import STATIONS, load_station_data
 from machine_learning.preprocesser import (
     build_feature_pipeline,
     prepare_data_for_horizon,
-    temporal_split,
+    split_by_date,
 )
-from machine_learning.tuning_grids import BASE_PARAMS, GRIDS
 
 # %%
 # =====================================================
 # CONFIGURAÇÃO
 # =====================================================
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--station", default="A318", choices=list(STATIONS))
+STATION = parser.parse_known_args()[0].station  # ignora os argumentos do modo notebook
+
 HORIZON = 1
-TRAIN_RATIO = 0.5
 TARGET_COL = "Vel. Vento (m/s)"
 CV_SPLITS = 3
 SCORING = "neg_root_mean_squared_error"
 FORCE_RERUN = False  # True para ignorar resultados existentes
 
-TUNED_DIR = os.path.join(PROJECT_ROOT, "model_configs", "tuned")
+TUNED_DIR = os.path.join(PROJECT_ROOT, "model_configs", "stations", STATION)
 
 MODELS = {
     "XGBoost": {
         "estimator": lambda: xgb.XGBRegressor(
             objective="reg:squarederror", random_state=42
         ),
-        "grid": GRIDS["XGBoost"],
+        "grid": {
+            "n_estimators": [100, 300, 500],
+            "max_depth": [3, 4, 6],
+            "learning_rate": [0.001, 0.01, 0.1],
+            "subsample": [0.8, 1.0],
+            "colsample_bytree": [0.8, 1.0],
+            "min_child_weight": [1, 5],
+        },
     },
     "CatBoost": {
         "estimator": lambda: CatBoostRegressor(random_state=42, verbose=0),
-        "grid": GRIDS["CatBoost"],
+        "grid": {
+            "iterations": [100, 300, 500],
+            "depth": [3, 4, 6],
+            "learning_rate": [0.001, 0.01, 0.1],
+            "l2_leaf_reg": [3, 5],
+            "random_strength": [1, 5],
+        },
     },
     "Ridge": {
         "estimator": lambda: Ridge(random_state=42),
-        "grid": GRIDS["Ridge"],
+        "grid": {
+            "alpha": [0.01, 0.1, 1.0, 10.0, 100.0],
+            "solver": ["auto", "svd", "cholesky"],
+        },
     },
     "MLP-50": {
         "estimator": lambda: MLPRegressor(
             max_iter=500, early_stopping=True, random_state=42
         ),
-        "grid": GRIDS["MLP-50"],
+        "grid": {
+            "hidden_layer_sizes": [(50,), (100,), (50, 50)],
+            "activation": ["relu", "tanh"],
+            "alpha": [0.0001, 0.001, 0.01],
+            "learning_rate_init": [0.001, 0.01],
+            "solver": ["adam", "lbfgs"],
+        },
     },
 }
 
@@ -89,13 +115,13 @@ def grid_size(grid):
 # CARGA E PRÉ-PROCESSAMENTO
 # =====================================================
 
-df_mossoro = load_mossoro_data()
+df_station = load_station_data(STATION)
 
-wind_dir_rad = np.deg2rad(df_mossoro["Dir. Vento (m/s)"])
-df_mossoro["wind_sin_10m"] = np.sin(wind_dir_rad)
-df_mossoro["wind_cos_10m"] = np.cos(wind_dir_rad)
+wind_dir_rad = np.deg2rad(df_station["Dir. Vento (m/s)"])
+df_station["wind_sin_10m"] = np.sin(wind_dir_rad)
+df_station["wind_cos_10m"] = np.cos(wind_dir_rad)
 
-data = df_mossoro.copy()
+data = df_station.copy()
 if TARGET_COL == "Vel. Vento (m/s)":
     drop_columns = [
         "Raj. Vento (m/s)", "Dir. Vento (m/s)",
@@ -111,7 +137,6 @@ data["Datetime"] = pd.to_datetime(data["Datetime"])
 data = data.sort_values("Datetime").reset_index(drop=True)
 
 data = build_feature_pipeline(data, window_size=3, lag_cols=[TARGET_COL])
-data = data.dropna()
 
 print(f"Amostras: {len(data)} | Período: {data['Datetime'].min()} → {data['Datetime'].max()}")
 print(f"Features: {[c for c in data.columns if c != 'Datetime']}\n")
@@ -122,11 +147,11 @@ print(f"Features: {[c for c in data.columns if c != 'Datetime']}\n")
 # =====================================================
 
 os.makedirs(TUNED_DIR, exist_ok=True)
-tscv = TimeSeriesSplit(n_splits=CV_SPLITS)
+tscv = TimeSeriesSplit(n_splits=CV_SPLITS, gap=HORIZON)
 summary = []
 
 X, y, dt, feat_cols = prepare_data_for_horizon(data, TARGET_COL, HORIZON)
-X_train, _, y_train, _, _, _ = temporal_split(X, y, dt, TRAIN_RATIO)
+X_train, _, y_train, _, dt_train, _ = split_by_date(X, y, dt, HORIZON)
 
 scaler = StandardScaler()
 X_train_scaled = scaler.fit_transform(X_train)
@@ -216,7 +241,7 @@ for model_name, cfg in MODELS.items():
         "config": {
             "horizon": HORIZON,
             "scoring": SCORING,
-            "train_ratio": TRAIN_RATIO,
+            "train_end": str(dt_train.max()),
             "train_samples": len(X_train),
             "n_features": len(feat_cols),
             "feature_cols": feat_cols,
@@ -252,6 +277,13 @@ print(f"\nResumo salvo → {summary_path}")
 # =====================================================
 # Descomente para gerar:
 
+BASE_PARAMS = {
+    "XGBoost": {"objective": "reg:squarederror", "random_state": 42},
+    "CatBoost": {"random_state": 42, "verbose": 0},
+    "Ridge": {"random_state": 42},
+    "MLP-50": {"max_iter": 500, "early_stopping": True, "random_state": 42, "learning_rate": "adaptive"},
+}
+
 tuned_configs = {}
 for model_name in MODELS:
     path = result_path(model_name)
@@ -261,7 +293,7 @@ for model_name in MODELS:
         params = {**BASE_PARAMS.get(model_name, {}), **r["best_params"]}
         tuned_configs[model_name] = params
 
-out = os.path.join(PROJECT_ROOT, "model_configs", "models_tuned.json")
+out = os.path.join(TUNED_DIR, "models_tuned.json")
 with open(out, "w") as f:
     json.dump(tuned_configs, f, indent=2)
 print(f"Configs consolidadas → {out}")
@@ -274,7 +306,7 @@ print(f"Configs consolidadas → {out}")
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "tuning")
+PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "tuning", STATION)
 SAVE_HTML = True
 
 

@@ -4,6 +4,8 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import mean_squared_error, r2_score
 
+TEST_START = pd.Timestamp("2024-08-16")  # UTC, igual para todas as estações
+
 
 def show(fig, name, save_html=False, plots_dir="plots"):
     """Display a Plotly figure and optionally write it to plots_dir/<name>.html."""
@@ -17,9 +19,10 @@ def show(fig, name, save_html=False, plots_dir="plots"):
 def create_temporal_features(data):
     """Add cyclic time-of-day and time-of-year encodings.
 
-    Only the sine component is kept for both encodings: as reported in the
-    Methods, the cosine counterparts were dropped as redundant. Wind direction
-    is encoded separately (sine *and* cosine) in the training scripts.
+    The hour keeps sine and cosine, because the sine alone gives the same value
+    to different hours (00 and 12 UTC, for example). The day of the year keeps
+    only the sine. Wind direction is encoded separately (sine *and* cosine) in
+    the training scripts.
 
     Must run before :func:`create_derived_features` and the lag step, since it
     needs the raw ``Datetime`` column.
@@ -28,7 +31,7 @@ def create_temporal_features(data):
         data: DataFrame with a datetime64 ``Datetime`` column.
 
     Returns:
-        pd.DataFrame: copy with ``hour_sin`` and ``day_sin`` appended.
+        pd.DataFrame: copy with ``hour_sin``, ``hour_cos`` and ``day_sin`` appended.
     """
     df = data.copy()
 
@@ -36,7 +39,7 @@ def create_temporal_features(data):
 
     # Features temporais cíclicas
     df["hour_sin"] = np.sin(2 * np.pi * df["Datetime"].dt.hour / 24)
-    # df["hour_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.hour / 24)
+    df["hour_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.hour / 24)
 
     df["day_sin"] = np.sin(2 *np.pi * df["Datetime"].dt.dayofyear / 365)
     # df["day_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.dayofyear / 365)
@@ -99,7 +102,7 @@ def create_lag_features(df, window_size=1, lag_cols=None):
         df: engineered DataFrame.
         window_size: number of lags. 0 disables the step.
         lag_cols: columns to lag. Defaults to every column except ``Datetime``,
-            ``hour_sin`` and ``day_sin``.
+            ``hour_sin``, ``hour_cos`` and ``day_sin``.
 
     Returns:
         pd.DataFrame: copy with ``<col>_lag<k>`` columns appended. Leading rows
@@ -107,7 +110,7 @@ def create_lag_features(df, window_size=1, lag_cols=None):
     """
     data = df.copy()
     if lag_cols is None:
-        excluded = ["Datetime", "hour_sin", "day_sin"]
+        excluded = ["Datetime", "hour_sin", "hour_cos", "day_sin"]
         lag_cols = [c for c in data.columns if c not in excluded]
     if window_size > 0:
         for lag in range(1, window_size + 1):
@@ -124,7 +127,7 @@ def build_feature_pipeline(df, window_size, lag_cols=None):
     lagged when requested.
 
     Args:
-        df: raw DataFrame from :func:`load_mossoro_data`.
+        df: raw DataFrame from :func:`load_station_data`.
         window_size: lag window passed to :func:`create_lag_features`.
         lag_cols: columns to lag; the paper passes ``[TARGET_COL]``.
 
@@ -183,6 +186,10 @@ def prepare_data_for_horizon(data, target_col, horizon):
     Implements the direct multi-horizon strategy: one independent model per
     horizon, with the target shifted by -h and the feature set held fixed.
 
+    The shift counts rows, so ``data`` must still have one row per hour, missing
+    values included: the target is then exactly h hours ahead. Incomplete rows are
+    dropped here, after the shift.
+
     Args:
         data: engineered DataFrame (output of :func:`build_feature_pipeline`).
         target_col: name of the target column ("Vel. Vento (m/s)" or
@@ -237,3 +244,21 @@ def temporal_split(X, y, datetimes, train_ratio):
     dt_train, dt_test = datetimes.iloc[:split_idx], datetimes.iloc[split_idx:]
 
     return X_train, X_test, y_train, y_test, dt_train, dt_test
+
+
+def split_by_date(X, y, datetimes, horizon):
+    """Split at ``TEST_START``, the same date for every station.
+
+    Training targets are all observed before that date and test origins start on
+    it; the few rows whose target crosses the date are dropped.
+
+    Args:
+        X, y, datetimes: output of :func:`prepare_data_for_horizon`.
+        horizon: forecast horizon h in hours.
+
+    Returns:
+        tuple: ``(X_train, X_test, y_train, y_test, dt_train, dt_test)``.
+    """
+    train = datetimes + pd.Timedelta(hours=horizon) < TEST_START
+    test = datetimes >= TEST_START
+    return X[train], X[test], y[train], y[test], datetimes[train], datetimes[test]

@@ -15,7 +15,7 @@ A machine-readable citation is provided in [`CITATION.cff`](CITATION.cff).
 
 ## Abstract
 
-We evaluate TabPFN — a transformer-based tabular foundation model applied zero-shot, without task-specific training — for hourly 10 m wind speed and wind gust forecasting at an INMET station in the Brazilian semi-arid, using two years of observations and four horizons (h = 1, 3, 6, 12). It is compared against four cross-validation-tuned benchmarks spanning three model families: Ridge, XGBoost, CatBoost and MLP. At h = 1 TabPFN outperforms every benchmark (R² = 0.835 for wind speed, R² = 0.876 for gust), but the advantage dissipates as the horizon grows and tuned gradient boosting wins at h = 12. The degradation tracks a widening train–test RMSE gap.
+We evaluate TabPFN — a transformer-based tabular foundation model applied zero-shot, without task-specific training — for hourly 10 m wind speed and wind gust forecasting at an INMET station in the Brazilian semi-arid, using two years of observations and four horizons (h = 1, 3, 6, 12). It is compared against four cross-validation-tuned benchmarks spanning three model families: Ridge, XGBoost, CatBoost and MLP. At h = 1 TabPFN outperforms every benchmark (R² = 0.835 for wind speed, R² = 0.876 for gust), but the advantage dissipates as the horizon grows and tuned gradient boosting wins at h = 12. The degradation tracks a widening train–test RMSE gap, which we interpret as the i.i.d. synthetic prior failing to encode temporal dependence.
 
 ## Requirements
 
@@ -28,14 +28,14 @@ Python **3.12**. Exact versions used for the reported experiments:
 | scipy | 1.17.1 | | plotly | 6.6.0 |
 | scikit-learn | 1.6.1 | | shap | 0.51.0 |
 | xgboost | 3.2.0 | | requests | 2.33.0 |
-| catboost | 1.2.10 | | tabpfn-client | 0.11.6 |
+| catboost | 1.2.10 | | tabpfn-client | 0.11.6 (paper: 0.2.8) |
 
 These pins are load-bearing: the lag-window ablation behind Figure 5 reproduces
 bit-for-bit under this environment, and does not under earlier library versions.
 
 TabPFN is accessed through the Prior Labs API rather than run locally, so
-`src/machine_learning/_train_article.py` and the TabPFN models of
-`src/machine_learning/run_experiment.py` need an API key. Everything else runs offline.
+`src/machine_learning/_train_article.py` needs an API key when called with
+`--tabpfn`. Everything else runs offline.
 
 ## Installation
 
@@ -74,11 +74,13 @@ export API_KEY_TABPFN="your_key_here"
 ├── data/
 │   ├── README.md                    provenance, format and variable dictionary
 │   ├── inmet-mossoro-2023-2024.csv  raw INMET hourly records
-│   └── inmet-mossoro-2024-2025.csv
+│   ├── inmet-mossoro-2024-2025.csv
+│   └── stations/                    other nine stations, same format
 ├── model_configs/
 │   ├── models.json                  default hyperparameters
 │   ├── models_tuned.json            selected hyperparameters (paper Table 4)
-│   └── tuned/                       per-model GridSearchCV output, incl. top-5 candidates
+│   ├── tuned/                       per-model GridSearchCV output, incl. top-5 candidates
+│   └── stations/<code>/             the same two, per station, written by step 2
 ├── src/
 │   ├── extract/
 │   │   └── _load_article_data.py    INMET CSV loader
@@ -86,12 +88,12 @@ export API_KEY_TABPFN="your_key_here"
 │       ├── preprocesser.py          feature engineering, splitting, metrics
 │       ├── _feature_engineering.py  step 1 — feature justification (Figs 5, 6)
 │       ├── _hyperparams_tuning.py   step 2 — GridSearchCV (Table 4)
-│       ├── tuning_grids.py          search grids shared by both tuning scripts
 │       ├── _train_article.py        step 3 — training and evaluation (Tables 1, 2)
 │       └── _analysis_article.py     step 4 — publication figures (Figs 1, 2, 3, S1)
 └── results/
     ├── figures/                     paper figures, PDF (vector) + PNG at 300 dpi
-    └── metrics/                     metric tables behind Tables 1 and 2
+    ├── metrics/                     metric tables behind Tables 1 and 2
+    └── stations/<code>/             metrics per station, written by step 3
 ```
 
 Each script under `src/machine_learning/` is a plain Python file annotated with
@@ -101,6 +103,13 @@ cell-by-cell as a notebook in VS Code.
 ## How to reproduce the results
 
 Run the four steps in order. Steps 1, 2 and 4 need no API key.
+
+Steps 2 and 3 now run for any of ten INMET stations, with the changes listed in
+[Changes after the submitted version](#changes-after-the-submitted-version). The code
+that produced the published tables is commit `8489202`; its outputs in
+`model_configs/tuned/`, `results/metrics/` and `results/figures/` are kept unchanged.
+Steps 1 and 4 still belong to that version: step 1 compares feature sets on the
+Mossoró test period, so do not use it to choose features for the new runs.
 
 ### 1. Feature justification — Figures 5 and 6
 
@@ -116,11 +125,12 @@ to `results/figures/`.
 ### 2. Hyperparameter tuning — Table 4
 
 ```bash
-python src/machine_learning/_hyperparams_tuning.py
+python src/machine_learning/_hyperparams_tuning.py --station A309
 ```
 
 `GridSearchCV` with a 3-fold `TimeSeriesSplit`, optimising RMSE. Writes
-per-model JSON to `model_configs/tuned/` and consolidates `models_tuned.json`.
+per-model JSON and the consolidated `models_tuned.json` to
+`model_configs/stations/<code>/`. The default station is Mossoró (A318).
 Idempotent — already-tuned models are skipped unless `FORCE_RERUN = True`.
 
 Tuning is performed **only at h = 1 on wind speed**; the selected
@@ -131,25 +141,27 @@ benchmarks rather than TabPFN.
 ### 3. Training and evaluation — Tables 1 and 2
 
 ```bash
-python src/machine_learning/_train_article.py
+# Validation inside the training year: the four benchmarks, then with TabPFN
+python src/machine_learning/_train_article.py --station A309 --target ws
+python src/machine_learning/_train_article.py --station A309 --target ws --tabpfn TabPFN-3.5
+
+# Final round only: predicts the test year
+python src/machine_learning/_train_article.py --station A309 --target ws --final-test
 ```
 
-Trains all five models at h = 1, 3, 6, 12 with a 50/50 chronological split.
-Switch targets with `TARGET_COL` at the top of the file and run once per target:
+Run once per station and target (`ws`, wind speed; `raj`, gust), at h = 1, 3, 6, 12.
+By default only the training year is used: each fold of the same 3-fold
+`TimeSeriesSplit` is predicted by models fitted on earlier data. The test year is
+predicted only with `--final-test`, which also reports `RMSE_gap`, the test RMSE
+minus the validation RMSE, so it needs the validation of the same run first.
 
-```python
-TARGET_COL = "Vel. Vento (m/s)"   # wind speed  -> Table 1
-TARGET_COL = "Raj. Vento (m/s)"   # wind gust   -> Table 2
-```
-
-| Target | Metrics (committed) | Predictions (not committed) |
+| Stage | Metrics, in `results/stations/<code>/` | Predictions (not committed) |
 |---|---|---|
-| Wind speed | `results/metrics/final_ws_metrics_comparison.csv` | `final_results_ws.csv` |
-| Wind gust | `results/metrics/final_raj_metrics_comparison.csv` | `final_results_raj.csv` |
+| Validation | `val_<target>_metrics_comparison.csv` | `val_results_<target>.csv` |
+| Final test | `final_<target>_metrics_comparison.csv` | `final_results_<target>.csv` |
 
-The per-timestamp prediction files are ~8 MB each and are regenerated by this
-step, so they are not versioned. The metric tables that back Tables 1 and 2
-are.
+Runs with `--tabpfn` add `_tabpfn` to the names, so they never overwrite the
+benchmark-only files.
 
 ### 4. Publication figures — Figures 1, 2, 3 and S1
 
@@ -160,112 +172,24 @@ python src/machine_learning/_analysis_article.py
 Reads the CSVs from step 3 and writes `fig_rmse_r2_by_horizon` (Fig 1),
 `fig_scatter_ws` (Fig 2), `fig_dumbbell_train_test` (Fig 3) and
 `fig_scatter_raj` (Fig S1) to `results/figures/`, as PDF and 300 dpi PNG.
-Requires both targets from step 3 to be present.
+Requires both targets from step 3 to be present. It still reads the file names and
+columns of the submitted version.
 
-### 5. Ten stations, revised protocol
+### Changes after the submitted version
 
-Steps 1 to 4 reproduce the paper's Mossoró results. The multi-station experiment
-covers the ten stations in `src/extract/stations.py`, with the same metrics, two reference forecasts (persistence and a month-by-hour climatology
-computed on the training year) and a revised protocol:
-
-| Item | Paper (`--protocol paper`) | Revised (default) |
+| Item | Submitted | Now |
 |---|---|---|
-| Target | value *h* rows ahead | value observed exactly *h* hours ahead |
-| Split | 50/50 by row count | test origins from 16 Aug 2024 00 UTC; training targets end before it |
-| Tuning | Mossoró only, scaler fitted before cross-validation | per station, scaler refitted in each fold |
-| Hour of the day | sine only | sine and cosine |
-| Error inside the training year | in-sample | validation on later data: 3-fold `TimeSeriesSplit` |
+| Stations | Mossoró | ten INMET stations (`STATIONS` in `_load_article_data.py`) |
+| Wind quality | no rule | suspect records become missing, same rule for all (`mask_suspect_wind`) |
+| Target | *h* rows ahead | exactly *h* hours ahead |
+| Split | 50/50 by row count | 16 Aug 2024 00 UTC for every station |
+| Tuning | Mossoró | per station, same grids |
+| Hour of the day | sine | sine and cosine |
+| Error inside the training year | in-sample | validation with `TimeSeriesSplit` |
+| TabPFN | version chosen by the server | TabPFN-3.5 (main), TabPFN-3 and TabPFN-4, named in the request |
 
-Tuning still uses the paper's grids, at h = 1 on wind speed. The lag window is
-fixed at 3 for every station. The
-validation is the same scheme the paper used for tuning, now also applied to TabPFN
-and to every horizon: each fold is predicted by models fitted only on earlier data,
-with the scaler refitted, and fitting rows whose target falls after the start of the
-fold are left out. `--validation holdout` uses a single split instead, fitting on the
-first 80% of the training year and predicting the last 20%.
-
-**Validation and test are separate stages.** By default the runner uses the training
-year only and reports the validation error, which is the one to use for any choice.
-The test year is predicted only with `--final-test`, meant for the final round, once the
-choices are closed. That run also reports `RMSE_gap`, the test RMSE minus the
-validation RMSE.
-
-Two features of this validation matter when reading its numbers. The benchmarks are tuned
-on the same training year, which makes their validation error slightly optimistic; TabPFN
-is not tuned. And the training year has each month only once, so the monthly climatology
-mostly falls back to the mean by hour: compare against it only in the test year.
-
-One quality rule applies to every station. Speed, gust and direction are treated as
-missing in any hour with zero speed but non-zero direction, gust below speed, a value
-outside 0–75 m/s or 0–360°, or the same value for 6 h or more. The first three checks
-follow the WMO guidelines for automatic weather stations (Zahumenský, 2004); the last
-adapts their persistence test to hourly data. The rule flags 22 h in Arcoverde and 6 h
-each in Chapadinha and Bagé, and none in the other seven stations. It cannot tell a true
-calm from a failed sensor, so it drops both. `--no-quality-control` turns it off.
-
-```bash
-python src/machine_learning/tune_stations.py --station all
-python src/machine_learning/run_experiment.py --station all
-
-# TabPFN runs in the Prior Labs cloud, so it is opt-in.
-# --estimate-only prices the requests of the stage without spending quota.
-# Validation takes three predictions per horizon and the final test, one.
-python src/machine_learning/run_experiment.py --station A318 --models TabPFN-3.5 TabPFN-3 --estimate-only
-python src/machine_learning/run_experiment.py --station A318 --models TabPFN-3.5 TabPFN-3
-
-# Final round only: predicts the test year
-python src/machine_learning/run_experiment.py --station all --final-test
-python src/machine_learning/run_experiment.py --station all --models TabPFN-3.5 TabPFN-3 TabPFN-4 --final-test
-```
-
-Each TabPFN version is a model of its own, with its own predictions and metrics:
-
-| Model | API name | Role | Settings |
-|---|---|---|---|
-| `TabPFN-3.5` | `v3.5_default` | main model | server defaults, 8 estimators |
-| `TabPFN-3` | `v3_default` | comparison between versions | those sent by the paper's client |
-| `TabPFN-4` | `v4_default` | final test only | server defaults |
-
-All use seed 0. The settings are in `TABPFN_MODELS`, in `experiment.py`.
-
-Results go to `results/stations/<station>/<ws|raj>/`: `metrics.csv`,
-`run.json` (row counts and, per model, versions, hyperparameters and, for TabPFN,
-the settings requested and the metadata returned by the server) and
-`predictions_<model>.csv.gz`, one row per forecast. Predictions are not versioned.
-`results/stations/metrics_all.csv` gathers the metrics of every station. The final
-test writes `metrics_test.csv`, `run_test.json` and `predictions_test_<model>.csv.gz`
-beside them, and `metrics_test_all.csv`.
-API answers are stored as they arrive, so an interrupted TabPFN run resumes where
-it stopped.
-
-The sine alone gives the same value to different hours (00 and 12 UTC, for example),
-so the revised protocol adds the cosine for every model. All other
-features are the paper's. `--features paper`, in both scripts, keeps the sine only.
-
-The sine of the day of the year has the same ambiguity: dates in opposite seasons can
-share one value. `--features hour_day_cos` adds its cosine as well, so that the two
-versions can be compared on the validation before one is adopted:
-
-```bash
-python src/machine_learning/tune_stations.py --station all --features hour_day_cos
-python src/machine_learning/run_experiment.py --station all --features hour_day_cos
-python src/machine_learning/compare_validation.py --base hour_cos --other hour_day_cos
-```
-
-Each feature set has its own folder of hyperparameters and results (`stations`,
-`stations_hour_day_cos_features` and `stations_paper_features`).
-
-`results/provisional_blocked_validation/` keeps the metrics of an earlier validation
-scheme until the experiment is run again. They are not to be used.
-
-The tests check the revised protocol, that the test year cannot change the training
-data, and that `--protocol paper` still gives the published Mossoró benchmark metrics.
-The part of that comparison that predicts the test year only runs with
-`RUN_FINAL_TEST=1`:
-
-```bash
-python -m unittest discover tests
-```
+`python -m unittest discover tests` checks target alignment and leakage without
+training any model.
 
 ### Figure index
 
@@ -282,7 +206,7 @@ python -m unittest discover tests
 Figure 4 is a static locator map, not an output of this code, and is therefore
 not distributed in this repository.
 
-### Method summary
+### Method summary (submitted version)
 
 | Item | Setting |
 |---|---|
@@ -297,10 +221,10 @@ not distributed in this repository.
 
 Feature engineering (`preprocesser.py::build_feature_pipeline`), in order:
 
-1. **Cyclic time encodings** — `hour_sin`, `day_sin`. The submitted version left out
-   both cosines. The revised protocol adds `hour_cos`, because the sine alone does not
-   tell some hours apart (section 5); `day_cos` is an option still to be compared.
-   Wind direction has *both* sine and cosine (`wind_sin_10m`, `wind_cos_10m`).
+1. **Cyclic time encodings** — `hour_sin`, `hour_cos`, `day_sin`. The submitted
+   version left out `hour_cos`; without it, pairs of different hours share one value.
+   Wind direction is encoded with *both* sine and cosine (`wind_sin_10m`,
+   `wind_cos_10m`).
 2. **Physically motivated features** — hourly amplitudes (Max − Min) for
    temperature, humidity, dew point and pressure, replacing the eight source
    Max/Min columns, which correlate above 0.94; plus first differences of
@@ -316,13 +240,11 @@ so computing them before the split introduces no leakage.
 
 Please read these before attempting an exact numerical replication.
 
-- **The client was updated after the paper.** The published numbers used
-  `tabpfn-client==0.2.8`, which let the server choose the model. The repository
-  now pins 0.11.6, which can name TabPFN-3 (`v3_default`), and the scripts fix its seed.
-- **TabPFN was a remote, unseeded service in the paper.** `TabPFNRegressor()` was instantiated
-  with default settings through `tabpfn-client`. Version 0.2.8 already accepted
-  `random_state`, but it was left at its default (`None`), so those runs were not
-  seeded. The model version was also chosen by the Prior Labs API at run time. The reported numbers come from runs executed in
+- **TabPFN was a remote, unseeded service in the paper.** `TabPFNRegressor()` was
+  instantiated with default settings through `tabpfn-client`, whose `random_state`
+  defaulted to `None`. Results therefore depend on the model version served by the
+  Prior Labs API at run time. The current client defaults to seed 0, and the version
+  is now named. The reported numbers come from runs executed in
   **May 2026** with `tabpfn-client==0.2.8`. This is the largest source of
   irreproducibility in the study, and it applies to its central object.
 - **The four benchmarks are deterministic.** All carry `random_state = 42`,

@@ -10,6 +10,7 @@ from unittest import mock
 
 import numpy as np
 import pandas as pd
+from sklearn.model_selection import TimeSeriesSplit
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "src"))
@@ -18,7 +19,7 @@ from extract.stations import STATIONS, WIND_COLUMNS, flag_suspect_wind, load_sta
 from machine_learning import run_experiment  # noqa: E402
 from machine_learning.compare_validation import change_in_validation_rmse  # noqa: E402
 from machine_learning.experiment import (  # noqa: E402
-    CV_FOLDS,
+    CV_SPLITS,
     FEATURE_SETS,
     HORIZONS,
     TABPFN_MODELS,
@@ -27,12 +28,12 @@ from machine_learning.experiment import (  # noqa: E402
     TUNED_MODELS,
     WINDOW_SIZE,
     Samples,
-    blocked_folds,
     build_samples,
     fit_predict,
     prepare_features,
     split_samples,
     tuned_params_path,
+    validation_folds,
 )
 
 
@@ -109,21 +110,25 @@ class RevisedProtocol(unittest.TestCase):
             self.assertLess(train.target_time.max(), TEST_START)
             self.assertGreaterEqual(test.origin.min(), TEST_START)
 
-    def test_blocked_folds_cover_training_once_without_overlap(self):
+    def test_validation_only_fits_on_the_past(self):
+        for samples in self.samples.values():
+            train, _ = split_samples(samples)
+            for scheme, n_folds in {"time_series": CV_SPLITS, "holdout": 1}.items():
+                folds = list(validation_folds(train, scheme))
+                self.assertEqual(len(folds), n_folds)
+                for fit, held_out in folds:
+                    first = train.origin[held_out].min()
+                    self.assertLess(train.target_time[fit].max(), first)
+                    # Only the pairs that straddle the boundary are left out
+                    self.assertTrue((train.target_time[~fit & (train.origin < first)] >= first).all())
+
+    def test_validation_periods(self):
         train, _ = split_samples(self.samples[12])
-        lag = pd.Timedelta(hours=WINDOW_SIZE)
-        held_out_count = np.zeros(len(train), dtype=int)
-        for fit, held_out in blocked_folds(train):
-            held_out_count += held_out
-            fitting, query = train.take(fit), train.take(held_out)
-            used = set()
-            for k in range(-WINDOW_SIZE, 13):
-                used.update(fitting.origin + pd.Timedelta(hours=k))
-            self.assertFalse(used & set(query.target_time))
-            self.assertFalse(used & set(query.origin - lag))
-            self.assertEqual(query.origin.dt.month.nunique(), 12)
-        self.assertTrue((held_out_count == 1).all())
-        self.assertEqual(CV_FOLDS, len(list(blocked_folds(train))))
+        for (_, held_out), (_, rows) in zip(validation_folds(train), TimeSeriesSplit(CV_SPLITS).split(train.X)):
+            np.testing.assert_array_equal(np.flatnonzero(held_out), rows)
+        _, held_out = next(validation_folds(train, "holdout"))
+        self.assertAlmostEqual(held_out.mean(), 0.2, places=3)
+        self.assertEqual(np.flatnonzero(held_out)[-1], len(train) - 1)
 
     def test_the_test_year_cannot_change_the_training_data(self):
         after = self.raw["Datetime"] >= TEST_START
@@ -136,7 +141,7 @@ class RevisedProtocol(unittest.TestCase):
             other, _ = split_samples(build_samples(data, "ws", h))
             pd.testing.assert_frame_equal(train.X, other.X)
             pd.testing.assert_series_equal(train.y, other.y)
-            for (fit, held_out), (other_fit, other_held_out) in zip(blocked_folds(train), blocked_folds(other)):
+            for (fit, held_out), (other_fit, other_held_out) in zip(validation_folds(train), validation_folds(other)):
                 np.testing.assert_array_equal(fit, other_fit)
                 np.testing.assert_array_equal(held_out, other_held_out)
 
@@ -147,7 +152,7 @@ class RevisedProtocol(unittest.TestCase):
 
     def test_climatology_ignores_the_predicted_targets(self):
         train, _ = split_samples(self.samples[6])
-        fit, held_out = next(blocked_folds(train))
+        fit, held_out = next(validation_folds(train))
         train, query = train.take(fit), train.take(held_out)
         before, _ = fit_predict("Climatology", train, query, "ws")
         shifted = Samples(query.X, query.y + 100, query.origin, query.target_time)
@@ -242,7 +247,7 @@ class TabPFNRunner(unittest.TestCase):
     def test_run_pins_the_model_and_keeps_other_results(self):
         self.run_main("--models", "Persistence")
         self.run_main("--models", "TabPFN-3.5")
-        self.assertEqual(len(self.calls), 16)
+        self.assertEqual(len(self.calls), 12)
         self.assertTrue(all(c["model_path"] == "v3.5_default" and c["n_estimators"] == 8 for c in self.calls))
         folder = os.path.join(self.out, "A318", "ws")
         with open(os.path.join(folder, "run.json")) as f:
@@ -273,7 +278,7 @@ class TabPFNRunner(unittest.TestCase):
         with open(os.path.join(folder, "metrics.csv")) as f:
             validation = f.read()
         self.run_main("--models", "TabPFN-3.5", "--final-test")
-        self.assertEqual(len(self.calls), 20)
+        self.assertEqual(len(self.calls), 16)
         with open(os.path.join(folder, "metrics.csv")) as f:
             self.assertEqual(f.read(), validation)
         metrics = pd.read_csv(os.path.join(folder, "metrics_test.csv"))
@@ -287,17 +292,22 @@ class TabPFNRunner(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_main("--models", "Persistence", "--protocol", "paper")
 
+    def test_validation_schemes_are_not_mixed(self):
+        self.run_main("--models", "Persistence")
+        with self.assertRaises(SystemExit):
+            self.run_main("--models", "Persistence", "--validation", "holdout")
+
     def test_interrupted_run_resumes_without_repeating_requests(self):
         self.fail_after[0] = 7
         with self.assertRaises(RuntimeError):
             self.run_main("--models", "TabPFN-3.5")
         self.fail_after[0] = None
         self.run_main("--models", "TabPFN-3.5")
-        self.assertEqual(len(self.calls), 16)
+        self.assertEqual(len(self.calls), 12)
 
     def test_estimate_prices_the_requested_stage_and_runs_none(self):
         self.run_main("--models", "TabPFN-3.5", "TabPFN-3", "--estimate-only")
-        self.assertEqual([q[2]["model_version"] for q in self.quotes], ["v3.5"] * 16 + ["v3"] * 16)
+        self.assertEqual([q[2]["model_version"] for q in self.quotes], ["v3.5"] * 12 + ["v3"] * 12)
         self.quotes.clear()
         self.run_main("--models", "TabPFN-4", "--final-test", "--estimate-only")
         self.assertEqual([q[2] for q in self.quotes], [{"model_version": "v4", "n_estimators": None}] * 4)
@@ -307,7 +317,7 @@ class TabPFNRunner(unittest.TestCase):
     def test_versions_keep_their_own_settings_and_files(self):
         self.run_main("--models", "TabPFN-3.5")
         self.run_main("--models", "TabPFN-3")
-        self.assertEqual(self.calls, [TABPFN_MODELS["TabPFN-3.5"]] * 16 + [TABPFN_MODELS["TabPFN-3"]] * 16)
+        self.assertEqual(self.calls, [TABPFN_MODELS["TabPFN-3.5"]] * 12 + [TABPFN_MODELS["TabPFN-3"]] * 12)
         folder = os.path.join(self.out, "A318", "ws")
         for model in ("TabPFN-3.5", "TabPFN-3"):
             self.assertIn(f"predictions_{model}.csv.gz", os.listdir(folder))

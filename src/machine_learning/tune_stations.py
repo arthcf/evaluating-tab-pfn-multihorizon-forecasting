@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from extract.stations import STATIONS, load_station_data
 from machine_learning.experiment import (
+    CV_SPLITS,
     FEATURE_SETS,
     TEST_START,
     TUNED_MODELS,
@@ -38,7 +39,6 @@ from machine_learning.tuning_grids import BASE_PARAMS, GRIDS
 
 HORIZON = 1
 TARGET = "ws"
-CV_SPLITS = 3
 
 # One thread per fit: the grid search already runs the fits in parallel
 SINGLE_THREAD = {"XGBoost": {"n_jobs": 1}, "CatBoost": {"thread_count": 1}}

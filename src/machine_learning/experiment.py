@@ -5,9 +5,9 @@ Two protocols share the paper's metrics:
 ``revised`` (default)
     The target is observed exactly ``h`` hours after the origin, the test year
     starts at a fixed date for every station, hyperparameters are tuned per
-    station, and generalisation within the training year is measured by blocked
-    cross-validation. The hour is encoded by its sine and cosine. Use that
-    validation to choose; the test year is meant for the final round only.
+    station, and the validation error comes from the end of the training year, with
+    models fitted on earlier data only. The hour is encoded by its sine and cosine.
+    Use the validation to choose; the test year is meant for the final round only.
 
 ``paper``
     The submitted protocol, kept to reproduce the published Mossoró numbers: the
@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.preprocessing import StandardScaler
 
 from machine_learning.preprocesser import build_feature_pipeline, compute_metrics
@@ -41,8 +42,10 @@ DEFAULT_FEATURES = {"revised": "hour_cos", "paper": "paper"}
 PROTOCOLS = ["revised", "paper"]
 TEST_START = pd.Timestamp("2024-08-16 00:00")  # UTC, revised protocol
 PAPER_TRAIN_RATIO = 0.5
-CV_BLOCK = pd.Timedelta(days=7)
-CV_FOLDS = 4
+
+VALIDATION_SCHEMES = ["time_series", "holdout"]
+CV_SPLITS = 3
+HOLDOUT_SHARE = 0.2
 
 REFERENCE_MODELS = ["Persistence", "Climatology"]
 TUNED_MODELS = ["XGBoost", "CatBoost", "Ridge", "MLP-50"]
@@ -161,23 +164,20 @@ def split_samples(samples, protocol="revised"):
     return samples.take(samples.target_time < TEST_START), samples.take(samples.origin >= TEST_START)
 
 
-def blocked_folds(train):
-    """Yield ``(fit, held_out)`` masks for blocked cross-validation.
+def validation_folds(train, scheme="time_series"):
+    """Yield ``(fit, held_out)`` masks, always fitting on the past only.
 
-    The training year is cut into 7-day blocks dealt in turn to the folds, so
-    every fold covers all seasons. A row leaves the fitting set when the period
-    it uses, from its oldest lag to its target, overlaps that of a held-out row.
+    ``time_series`` is the paper's 3-fold ``TimeSeriesSplit``; ``holdout`` keeps the
+    last 20% of the training year. As in ``split_samples``, fitting targets are all
+    observed before the first held-out origin.
     """
-    block = ((train.origin - train.origin.min().normalize()) // CV_BLOCK).to_numpy()
-    start = (train.origin - pd.Timedelta(hours=WINDOW_SIZE)).to_numpy()
-    end = train.target_time.to_numpy()
-    for fold in range(CV_FOLDS):
-        held_out = block % CV_FOLDS == fold
-        overlap = np.zeros(len(train), dtype=bool)
-        for b in np.unique(block[held_out]):
-            rows = block == b
-            overlap |= (start <= end[rows].max()) & (end >= start[rows].min())
-        yield ~held_out & ~overlap, held_out
+    if scheme == "holdout":
+        held_out_rows = [np.arange(int(len(train) * (1 - HOLDOUT_SHARE)), len(train))]
+    else:
+        held_out_rows = [rows for _, rows in TimeSeriesSplit(n_splits=CV_SPLITS).split(train.X)]
+    for rows in held_out_rows:
+        held_out = np.isin(np.arange(len(train)), rows)
+        yield (train.target_time < train.origin.iloc[rows[0]]).to_numpy(), held_out
 
 
 def _climatology(y_train, train_time, time):
@@ -263,11 +263,11 @@ def fit_predict(name, train, query, target, params=None, cache_dir=None):
     return np.asarray(model.predict(query_X)), {}
 
 
-def stage_requests(train, test, protocol="revised"):
+def stage_requests(train, test, protocol="revised", validation="time_series"):
     """List the ``(key, split, fit, query)`` predictions of one stage.
 
     ``test`` is None for the validation, which only sees the training period:
-    blocked cross-validation in ``revised``, in-sample error in ``paper``.
+    ``validation_folds`` in ``revised``, in-sample error in ``paper``.
     """
     if test is not None:
         return [("teste", "teste", train, test)]
@@ -275,11 +275,11 @@ def stage_requests(train, test, protocol="revised"):
         return [("treino", "treino", train, train)]
     return [
         (f"validacao_{fold}", "validacao", train.take(fit), train.take(held_out))
-        for fold, (fit, held_out) in enumerate(blocked_folds(train))
+        for fold, (fit, held_out) in enumerate(validation_folds(train, validation))
     ]
 
 
-def evaluate(name, train, test, target, protocol="revised", params=None, cache_dir=None):
+def evaluate(name, train, test, target, protocol="revised", validation="time_series", params=None, cache_dir=None):
     """Run one model over the predictions of one stage (see ``stage_requests``).
 
     Returns:
@@ -287,7 +287,7 @@ def evaluate(name, train, test, target, protocol="revised", params=None, cache_d
         ``(split, samples, predictions)``.
     """
     parts, metadata = [], {}
-    for key, split, fit, query in stage_requests(train, test, protocol):
+    for key, split, fit, query in stage_requests(train, test, protocol, validation):
         predictions, answer = fit_predict(name, fit, query, target, params, cache_dir)
         parts.append((split, query, predictions))
         if answer:

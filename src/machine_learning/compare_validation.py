@@ -1,4 +1,4 @@
-"""Compare two feature sets by their cross-validated RMSE. No model is run.
+"""Compare two feature sets by their validation RMSE. No model is run.
 
     python src/machine_learning/compare_validation.py --base hour_cos --other hour_day_cos
     python src/machine_learning/compare_validation.py --base paper --other hour_cos --exclude A309

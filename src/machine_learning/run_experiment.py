@@ -3,7 +3,9 @@
     python src/machine_learning/run_experiment.py --station A318
     python src/machine_learning/run_experiment.py --station all --models Persistence Climatology
 
-By default only the training year is used and the error comes from validation.
+By default only the training year is used and the error comes from validation, with
+models fitted on earlier data only: the 3-fold ``TimeSeriesSplit`` of the paper, or
+the last 20% of the year with ``--validation holdout``.
 ``--final-test`` predicts the test year instead. It is meant for the final round,
 after every choice is closed, and writes to separate files (``metrics_test.csv``,
 ``run_test.json``, ``predictions_test_<model>.csv.gz``).
@@ -34,10 +36,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from extract.stations import STATIONS, load_station_data
 from machine_learning.experiment import (
-    CV_BLOCK,
-    CV_FOLDS,
+    CV_SPLITS,
     DEFAULT_FEATURES,
     FEATURE_SETS,
+    HOLDOUT_SHARE,
     HORIZONS,
     PROJECT_ROOT,
     PROTOCOLS,
@@ -45,6 +47,7 @@ from machine_learning.experiment import (
     TABPFN_MODELS,
     TARGETS,
     TUNED_MODELS,
+    VALIDATION_SCHEMES,
     WINDOW_SIZE,
     build_samples,
     evaluate,
@@ -68,6 +71,7 @@ def parse_args(argv=None):
     parser.add_argument("--models", nargs="+", default=[*REFERENCE_MODELS, *TUNED_MODELS], choices=MODELS)
     parser.add_argument("--protocol", default="revised", choices=PROTOCOLS)
     parser.add_argument("--features", choices=FEATURE_SETS, help="default: hour_cos, or paper with --protocol paper")
+    parser.add_argument("--validation", default="time_series", choices=VALIDATION_SCHEMES)
     parser.add_argument(
         "--final-test", action="store_true", help="predict the test year; only for the final round, never to choose"
     )
@@ -113,6 +117,7 @@ def run_model(station, target, model, partitions, params, out_dir, model_info, a
             test,
             target,
             args.protocol,
+            args.validation,
             params,
             cache_dir,
         )
@@ -153,7 +158,7 @@ def write_all_metrics(output_dir, suffix=""):
     pd.concat(tables, ignore_index=True).to_csv(os.path.join(output_dir, f"metrics{suffix}_all.csv"), index=False)
 
 
-def estimate_tabpfn(model, partitions, protocol):
+def estimate_tabpfn(model, partitions, protocol, validation):
     """Price one stage as ``(requests, tokens)``. Only row and column counts are sent."""
     from tabpfn_client import estimate_cost
 
@@ -165,7 +170,7 @@ def estimate_tabpfn(model, partitions, protocol):
     costs = [
         estimate_cost(np.empty(fit.X.shape), np.empty(query.X.shape), **options).estimated_cost
         for train, test in partitions.values()
-        for _, _, fit, query in stage_requests(train, test, protocol)
+        for _, _, fit, query in stage_requests(train, test, protocol, validation)
     ]
     return len(costs), sum(costs)
 
@@ -210,7 +215,8 @@ def main(argv=None):
             print(get_api_usage())
 
     commit = git_commit()
-    validation = {"block": str(CV_BLOCK), "folds": CV_FOLDS}
+    size = {"splits": CV_SPLITS} if args.validation == "time_series" else {"share": HOLDOUT_SHARE}
+    validation = {"scheme": args.validation, **size}
     if args.protocol == "paper" or args.final_test:
         validation = None
     suffix = stage_suffix(args)
@@ -236,7 +242,7 @@ def main(argv=None):
 
             if args.estimate_only:
                 for model in args.models:
-                    requests, tokens = estimate_tabpfn(model, partitions, args.protocol)
+                    requests, tokens = estimate_tabpfn(model, partitions, args.protocol, args.validation)
                     estimated_tokens[model] += tokens
                     print(f"{station} {target} {model}: {requests} requests, {tokens:,} tokens")
                 continue
@@ -249,6 +255,7 @@ def main(argv=None):
                 "target": target,
                 "protocol": args.protocol,
                 "features": args.features,
+                "validation": validation,
                 "window_size": WINDOW_SIZE,
                 "masked_hours": n_masked,
                 "raw_rows": len(raw),
@@ -261,7 +268,6 @@ def main(argv=None):
                 model_info = {
                     "run_at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
                     "git_commit": commit,
-                    "validation": validation,
                 }
                 df, info = run_model(station, target, model, partitions, params[station], out_dir, model_info, args)
                 record["models"][model] = info

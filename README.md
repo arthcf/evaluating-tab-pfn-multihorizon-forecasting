@@ -174,23 +174,26 @@ computed on the training year) and a revised protocol:
 | Split | 50/50 by row count | test origins from 16 Aug 2024 00 UTC; training targets end before it |
 | Tuning | Mossoró only, scaler fitted before cross-validation | per station, scaler refitted in each fold |
 | Hour of the day | sine only | sine and cosine |
-| Error on the training year | in-sample | 4-fold blocked cross-validation, 7-day blocks |
+| Error inside the training year | in-sample | validation on later data: 3-fold `TimeSeriesSplit` |
 
 Tuning still uses the paper's grids, at h = 1 on wind speed. The lag window is
-fixed at 3 for every station. In the blocked cross-validation, training rows
-whose lags or target overlap a held-out block are left out.
+fixed at 3 for every station. The
+validation is the same scheme the paper used for tuning, now also applied to TabPFN
+and to every horizon: each fold is predicted by models fitted only on earlier data,
+with the scaler refitted, and fitting rows whose target falls after the start of the
+fold are left out. `--validation holdout` uses a single split instead, fitting on the
+first 80% of the training year and predicting the last 20%.
 
 **Validation and test are separate stages.** By default the runner uses the training
-year only and reports the cross-validated error, which is the one to use for any choice.
+year only and reports the validation error, which is the one to use for any choice.
 The test year is predicted only with `--final-test`, meant for the final round, once the
 choices are closed. That run also reports `RMSE_gap`, the test RMSE minus the
-cross-validated RMSE.
+validation RMSE.
 
-Two features of this validation matter when reading its numbers. The folds alternate
-weekly blocks, so models are also fitted on weeks later than the predicted one: the error
-measures generalisation within the year, not to a future year. And the benchmarks are
-tuned on the same training year, which makes their cross-validated error slightly
-optimistic; TabPFN is not tuned. Neither affects the test year.
+Two features of this validation matter when reading its numbers. The benchmarks are tuned
+on the same training year, which makes their validation error slightly optimistic; TabPFN
+is not tuned. And the training year has each month only once, so the monthly climatology
+mostly falls back to the mean by hour: compare against it only in the test year.
 
 One quality rule applies to every station. Speed, gust and direction are treated as
 missing in any hour with zero speed but non-zero direction, gust below speed, a value
@@ -206,7 +209,7 @@ python src/machine_learning/run_experiment.py --station all
 
 # TabPFN runs in the Prior Labs cloud, so it is opt-in.
 # --estimate-only prices the requests of the stage without spending quota.
-# Validation takes four predictions per horizon and the final test, one.
+# Validation takes three predictions per horizon and the final test, one.
 python src/machine_learning/run_experiment.py --station A318 --models TabPFN-3.5 TabPFN-3 --estimate-only
 python src/machine_learning/run_experiment.py --station A318 --models TabPFN-3.5 TabPFN-3
 
@@ -236,9 +239,7 @@ API answers are stored as they arrive, so an interrupted TabPFN run resumes wher
 it stopped.
 
 The sine alone gives the same value to different hours (00 and 12 UTC, for example),
-so the revised protocol adds the cosine for every model. In the cross-validation over
-the ten stations, it lowers the RMSE in 304 of 320 cases, by 0.5% to 7.8% on average
-depending on the model, target and horizon, mostly at h = 3 and h = 6. All other
+so the revised protocol adds the cosine for every model. All other
 features are the paper's. `--features paper`, in both scripts, keeps the sine only.
 
 The sine of the day of the year has the same ambiguity: dates in opposite seasons can
@@ -253,6 +254,9 @@ python src/machine_learning/compare_validation.py --base hour_cos --other hour_d
 
 Each feature set has its own folder of hyperparameters and results (`stations`,
 `stations_hour_day_cos_features` and `stations_paper_features`).
+
+`results/provisional_blocked_validation/` keeps the metrics of an earlier validation
+scheme until the experiment is run again. They are not to be used.
 
 The tests check the revised protocol, that the test year cannot change the training
 data, and that `--protocol paper` still gives the published Mossoró benchmark metrics.

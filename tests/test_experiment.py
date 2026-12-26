@@ -122,45 +122,76 @@ class RevisedProtocol(unittest.TestCase):
         self.assertTrue((held_out_count == 1).all())
         self.assertEqual(CV_FOLDS, len(list(blocked_folds(train))))
 
-    def test_persistence_repeats_the_value_at_the_origin(self):
-        train, test = split_samples(self.samples[6])
-        predictions, _ = fit_predict("Persistence", train, test, "ws")
-        np.testing.assert_array_equal(predictions, self.observed.loc[test.origin])
+    def test_the_test_year_cannot_change_the_training_data(self):
+        after = self.raw["Datetime"] >= TEST_START
+        columns = self.raw.columns[1:]
+        changed = self.raw.astype(dict.fromkeys(columns, float))
+        changed.loc[after, columns] = np.random.default_rng(0).uniform(0, 40, (int(after.sum()), len(columns)))
+        data = quiet(prepare_features, changed, "ws")
+        for h, original in self.samples.items():
+            train, _ = split_samples(original)
+            other, _ = split_samples(build_samples(data, "ws", h))
+            pd.testing.assert_frame_equal(train.X, other.X)
+            pd.testing.assert_series_equal(train.y, other.y)
+            for (fit, held_out), (other_fit, other_held_out) in zip(blocked_folds(train), blocked_folds(other)):
+                np.testing.assert_array_equal(fit, other_fit)
+                np.testing.assert_array_equal(held_out, other_held_out)
 
-    def test_climatology_ignores_the_test_targets(self):
-        train, test = split_samples(self.samples[6])
-        before, _ = fit_predict("Climatology", train, test, "ws")
-        shifted = Samples(test.X, test.y + 100, test.origin, test.target_time)
+    def test_persistence_repeats_the_value_at_the_origin(self):
+        train, _ = split_samples(self.samples[6])
+        predictions, _ = fit_predict("Persistence", train, train, "ws")
+        np.testing.assert_array_equal(predictions, self.observed.loc[train.origin])
+
+    def test_climatology_ignores_the_predicted_targets(self):
+        train, _ = split_samples(self.samples[6])
+        fit, held_out = next(blocked_folds(train))
+        train, query = train.take(fit), train.take(held_out)
+        before, _ = fit_predict("Climatology", train, query, "ws")
+        shifted = Samples(query.X, query.y + 100, query.origin, query.target_time)
         after, _ = fit_predict("Climatology", train, shifted, "ws")
         np.testing.assert_array_equal(before, after)
         self.assertFalse(np.isnan(before).any())
 
 
 class Runner(unittest.TestCase):
-    def test_mossoro_reproduces_the_published_benchmarks(self):
+    def compare_with_the_paper(self, split, *extra):
+        name = "metrics_test.csv" if split == "test" else "metrics.csv"
+        columns = [f"{metric}_{split}" for metric in ("RMSE", "MBE", "R2")]
         with tempfile.TemporaryDirectory() as out:
             quiet(
                 run_experiment.main,
-                ["--station", "A318", "--protocol", "paper", "--models", *TUNED_MODELS, "--output-dir", out],
+                ["--station", "A318", "--protocol", "paper", "--models", *TUNED_MODELS, "--output-dir", out, *extra],
             )
             for target in TARGETS:
                 key = ["Horizonte", "Modelo"]
-                new = pd.read_csv(os.path.join(out, "A318", target, "metrics.csv")).set_index(key)
+                new = pd.read_csv(os.path.join(out, "A318", target, name)).set_index(key)
                 paper = pd.read_csv(
                     os.path.join(ROOT, "results", "metrics", f"final_{target}_metrics_comparison.csv")
                 ).set_index(key)
                 paper = paper[paper.index.get_level_values("Modelo") != "TabPFN"]
                 self.assertEqual(len(new), 16)
-                np.testing.assert_allclose(new.loc[paper.index, paper.columns], paper, atol=1e-6)
+                np.testing.assert_allclose(new.loc[paper.index, columns], paper[columns], atol=1e-6)
+
+    def test_mossoro_reproduces_the_published_training_errors(self):
+        self.compare_with_the_paper("train")
+
+    @unittest.skipUnless(os.getenv("RUN_FINAL_TEST"), "predicts the test year; set RUN_FINAL_TEST=1")
+    def test_mossoro_reproduces_the_published_test_errors(self):
+        self.compare_with_the_paper("test", "--final-test")
+
+    def test_the_test_year_is_opt_in(self):
+        self.assertFalse(run_experiment.parse_args(["--station", "A318"]).final_test)
 
     def test_tabpfn_is_opt_in(self):
         self.assertNotIn("TabPFN", run_experiment.parse_args(["--station", "A318"]).models)
 
 
 class TabPFNRunner(unittest.TestCase):
-    """Exercises the cloud path with a local stand-in for tabpfn_client."""
+    """Exercises the cloud path with a local stand-in for tabpfn_client and random observations."""
 
     def setUp(self):
+        raw, _ = quiet(load_station_data, "A318")
+        raw[raw.columns[1:]] = np.random.default_rng(0).uniform(1, 5, (len(raw), len(raw.columns) - 1))
         self.calls = calls = []
         self.fail_after = fail_after = [None]
 
@@ -197,6 +228,7 @@ class TabPFNRunner(unittest.TestCase):
             mock.patch.dict(sys.modules, tabpfn_client=fake),
             mock.patch.dict(os.environ, API_KEY_TABPFN="secret-token"),
             mock.patch.object(run_experiment, "version", return_value="0"),
+            mock.patch.object(run_experiment, "load_station_data", return_value=(raw, 0)),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -207,18 +239,45 @@ class TabPFNRunner(unittest.TestCase):
     def test_run_pins_the_model_and_keeps_other_results(self):
         self.run_main("--models", "Persistence")
         self.run_main("--models", "TabPFN")
-        self.assertEqual(len(self.calls), 20)
+        self.assertEqual(len(self.calls), 16)
         self.assertTrue(all(c["model_path"] == "v3_default" and c["n_estimators"] == 8 for c in self.calls))
         folder = os.path.join(self.out, "A318", "ws")
         with open(os.path.join(folder, "run.json")) as f:
             text = f.read()
         self.assertNotIn("secret-token", text)
         record = json.loads(text)["models"]["TabPFN"]
-        self.assertEqual(record["server_metadata"]["1"]["teste"], {"served": "v3_default"})
+        self.assertEqual(record["server_metadata"]["1"]["validacao_0"], {"served": "v3_default"})
         metrics = pd.read_csv(os.path.join(folder, "metrics.csv"))
         self.assertEqual(set(metrics["Modelo"]), {"Persistence", "TabPFN"})
         self.assertEqual(set(json.loads(text)["models"]), {"Persistence", "TabPFN"})
         pd.testing.assert_frame_equal(pd.read_csv(os.path.join(self.out, "metrics_all.csv")), metrics)
+
+    def test_default_run_never_predicts_the_test_year(self):
+        self.run_main("--models", "Persistence", "TabPFN")
+        folder = os.path.join(self.out, "A318", "ws")
+        self.assertFalse([name for name in os.listdir(folder) if "test" in name])
+        for model in ("Persistence", "TabPFN"):
+            predictions = pd.read_csv(
+                os.path.join(folder, f"predictions_{model}.csv.gz"), parse_dates=["Origem", "Tempo_alvo"]
+            )
+            self.assertEqual(set(predictions["Split"]), {"validacao"})
+            self.assertLess(predictions["Tempo_alvo"].max(), TEST_START)
+        self.assertFalse([c for c in pd.read_csv(os.path.join(folder, "metrics.csv")) if "test" in c or "gap" in c])
+
+    def test_final_test_writes_apart_and_reports_the_gap(self):
+        self.run_main("--models", "TabPFN")
+        folder = os.path.join(self.out, "A318", "ws")
+        with open(os.path.join(folder, "metrics.csv")) as f:
+            validation = f.read()
+        self.run_main("--models", "TabPFN", "--final-test")
+        self.assertEqual(len(self.calls), 20)
+        with open(os.path.join(folder, "metrics.csv")) as f:
+            self.assertEqual(f.read(), validation)
+        metrics = pd.read_csv(os.path.join(folder, "metrics_test.csv"))
+        np.testing.assert_allclose(metrics["RMSE_gap"], metrics["RMSE_test"] - metrics["RMSE_val"])
+        predictions = pd.read_csv(os.path.join(folder, "predictions_test_TabPFN.csv.gz"), parse_dates=["Origem"])
+        self.assertEqual(set(predictions["Split"]), {"teste"})
+        self.assertGreaterEqual(predictions["Origem"].min(), TEST_START)
 
     def test_results_of_different_setups_are_not_mixed(self):
         self.run_main("--models", "Persistence")
@@ -231,7 +290,7 @@ class TabPFNRunner(unittest.TestCase):
             self.run_main("--models", "TabPFN")
         self.fail_after[0] = None
         self.run_main("--models", "TabPFN")
-        self.assertEqual(len(self.calls), 20)
+        self.assertEqual(len(self.calls), 16)
 
     def test_estimate_prices_the_same_requests_and_runs_none(self):
         self.run_main("--models", "TabPFN", "--estimate-only")

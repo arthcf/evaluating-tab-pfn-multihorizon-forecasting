@@ -3,6 +3,11 @@
     python src/machine_learning/run_experiment.py --station A318
     python src/machine_learning/run_experiment.py --station all --models Persistence Climatology
 
+By default only the training year is used and the error comes from validation.
+``--final-test`` predicts the test year instead. It is meant for the final round,
+after every choice is closed, and writes to separate files (``metrics_test.csv``,
+``run_test.json``, ``predictions_test_<model>.csv.gz``).
+
 Results go to ``results/stations/<station>/<target>/``, or to
 ``results/paper_protocol/`` with ``--protocol paper`` (see experiment.py). Models can be
 run separately: each has its own prediction file, and ``run.json`` and
@@ -62,7 +67,9 @@ def parse_args(argv=None):
     parser.add_argument("--models", nargs="+", default=[*REFERENCE_MODELS, *TUNED_MODELS], choices=MODELS)
     parser.add_argument("--protocol", default="revised", choices=PROTOCOLS)
     parser.add_argument("--features", choices=FEATURE_SETS, help="default: hour_cos, or paper with --protocol paper")
-    parser.add_argument("--no-validation", action="store_true", help="skip the blocked cross-validation")
+    parser.add_argument(
+        "--final-test", action="store_true", help="predict the test year; only for the final round, never to choose"
+    )
     parser.add_argument("--no-quality-control", action="store_true", help="keep the wind records flagged as suspect")
     parser.add_argument("--tabpfn-model", default=TABPFN_MODEL, help="model requested from the API (default: TabPFN-3)")
     parser.add_argument("--estimate-only", action="store_true", help="price the TabPFN requests and stop")
@@ -70,6 +77,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.estimate_only and args.models != [TABPFN]:
         parser.error("--estimate-only needs --models TabPFN")
+    if args.estimate_only and args.final_test:
+        parser.error("--estimate-only already prices both stages")
     if args.features is None:
         args.features = DEFAULT_FEATURES[args.protocol]
     if args.features != "paper" and args.protocol == "paper":
@@ -80,6 +89,10 @@ def parse_args(argv=None):
     if "all" in args.station:
         args.station = list(STATIONS)
     return args
+
+
+def stage_suffix(args):
+    return "_test" if args.final_test else ""
 
 
 def git_commit():
@@ -102,8 +115,7 @@ def run_model(station, target, model, partitions, params, out_dir, model_info, a
             args.protocol,
             params,
             args.tabpfn_model,
-            validate=not args.no_validation,
-            cache_dir=cache_dir,
+            cache_dir,
         )
         frames.append(predictions_frame(station, target, model, horizon, parts))
         if metadata:
@@ -119,7 +131,7 @@ def run_model(station, target, model, partitions, params, out_dir, model_info, a
         info["model_requested"] = args.tabpfn_model
         info["server_metadata"] = server_metadata
 
-    df.to_csv(os.path.join(out_dir, f"predictions_{model}.csv.gz"), index=False)
+    df.to_csv(os.path.join(out_dir, f"predictions{stage_suffix(args)}_{model}.csv.gz"), index=False)
     return df, info
 
 
@@ -135,11 +147,12 @@ def load_run_record(path, setup):
     return record
 
 
-def write_all_metrics(output_dir):
+def write_all_metrics(output_dir, suffix=""):
     """Rebuild ``metrics_all.csv`` from the tables of every station and target."""
-    paths = [os.path.join(output_dir, station, target, "metrics.csv") for station in STATIONS for target in TARGETS]
+    name = f"metrics{suffix}.csv"
+    paths = [os.path.join(output_dir, station, target, name) for station in STATIONS for target in TARGETS]
     tables = [pd.read_csv(path) for path in paths if os.path.exists(path)]
-    pd.concat(tables, ignore_index=True).to_csv(os.path.join(output_dir, "metrics_all.csv"), index=False)
+    pd.concat(tables, ignore_index=True).to_csv(os.path.join(output_dir, f"metrics{suffix}_all.csv"), index=False)
 
 
 def estimate_tabpfn(station, target, partitions, args):
@@ -168,6 +181,18 @@ def update_metrics(path, new):
     new.to_csv(path, index=False)
 
 
+def add_gap(metrics, validation_path):
+    """Add the error inside the training year and its gap to the test error."""
+    if not os.path.exists(validation_path):
+        return metrics
+    key = ["Estacao", "Alvo", "Horizonte", "Modelo"]
+    validation = pd.read_csv(validation_path)
+    inside = "RMSE_val" if "RMSE_val" in validation else "RMSE_train"
+    metrics = metrics.merge(validation[[*key, inside]], on=key, how="left")
+    metrics["RMSE_gap"] = metrics["RMSE_test"] - metrics[inside]
+    return metrics
+
+
 def main(argv=None):
     args = parse_args(argv)
 
@@ -187,8 +212,9 @@ def main(argv=None):
 
     commit = git_commit()
     validation = {"block": str(CV_BLOCK), "folds": CV_FOLDS}
-    if args.protocol == "paper" or args.no_validation:
+    if args.protocol == "paper" or args.final_test:
         validation = None
+    suffix = stage_suffix(args)
     for station in args.station:
         raw, n_masked = load_station_data(station, quality_control=not args.no_quality_control)
         for target in args.target:
@@ -222,8 +248,10 @@ def main(argv=None):
                 },
             }
 
-            record_path = os.path.join(out_dir, "run.json")
+            record_path = os.path.join(out_dir, f"run{suffix}.json")
             record = load_run_record(record_path, setup)
+            if not args.final_test:
+                partitions = {h: (train, None) for h, (train, _) in partitions.items()}
 
             for model in args.models:
                 model_info = {
@@ -236,11 +264,14 @@ def main(argv=None):
                 with open(record_path, "w") as f:
                     json.dump(record, f, indent=2, ensure_ascii=False, default=str)
                 metrics = metrics_from_predictions(df)
+                if args.final_test:
+                    metrics = add_gap(metrics, os.path.join(out_dir, "metrics.csv"))
                 # Written after each model, so a later failure loses nothing already done
-                update_metrics(os.path.join(out_dir, "metrics.csv"), metrics)
-                rmse = " ".join(f"h{r.Horizonte}={r.RMSE_test:.3f}" for r in metrics.itertuples())
-                print(f"{station} {target} {model}: RMSE_test {rmse}")
-            write_all_metrics(args.output_dir)
+                update_metrics(os.path.join(out_dir, f"metrics{suffix}.csv"), metrics)
+                column = next(c for c in ("RMSE_test", "RMSE_val", "RMSE_train") if c in metrics)
+                rmse = " ".join(f"h{h}={value:.3f}" for h, value in zip(metrics["Horizonte"], metrics[column]))
+                print(f"{station} {target} {model}: {column} {rmse}")
+            write_all_metrics(args.output_dir, suffix)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,8 @@ Two protocols share the paper's metrics:
     The target is observed exactly ``h`` hours after the origin, the test year
     starts at a fixed date for every station, hyperparameters are tuned per
     station, and generalisation within the training year is measured by blocked
-    cross-validation. The hour is encoded by its sine and cosine.
+    cross-validation. The hour is encoded by its sine and cosine. Every choice is
+    made on that validation; the test year is only predicted in the final round.
 
 ``paper``
     The submitted protocol, kept to reproduce the published Mossoró numbers: the
@@ -256,7 +257,7 @@ def fit_predict(name, train, query, target, params=None, tabpfn_model=None, cach
 
 
 def tabpfn_request_sizes(train, test, protocol="revised"):
-    """``(split, train_rows, predicted_rows)`` of the requests :func:`evaluate` makes."""
+    """``(split, train_rows, predicted_rows)`` of the requests of both stages."""
     if protocol == "paper":
         sizes = [("treino", len(train), len(train))]
     else:
@@ -264,39 +265,33 @@ def tabpfn_request_sizes(train, test, protocol="revised"):
     return [*sizes, ("teste", len(train), len(test))]
 
 
-def evaluate(
-    name,
-    train,
-    test,
-    target,
-    protocol="revised",
-    params=None,
-    tabpfn_model=None,
-    validate=True,
-    cache_dir=None,
-):
-    """Predict the test year and measure the error inside the training year.
+def evaluate(name, train, test, target, protocol="revised", params=None, tabpfn_model=None, cache_dir=None):
+    """Run one stage: validation when ``test`` is None, otherwise the final test.
+
+    Validation only sees the training period: blocked cross-validation in
+    ``revised``, in-sample error in ``paper``.
 
     Returns:
         tuple: ``(parts, metadata)``. ``parts`` is a list of
         ``(split, samples, predictions)``.
     """
-
-    def run(fit, query):
-        return fit_predict(name, fit, query, target, params, tabpfn_model, cache_dir)
+    if test is not None:
+        requests = [("teste", "teste", train, test)]
+    elif protocol == "paper":
+        requests = [("treino", "treino", train, train)]
+    else:
+        requests = [
+            (f"validacao_{fold}", "validacao", train.take(fit), train.take(held_out))
+            for fold, (fit, held_out) in enumerate(blocked_folds(train))
+        ]
 
     parts, metadata = [], {}
-    if protocol == "paper":
-        predictions, metadata["treino"] = run(train, train)
-        parts.append(("treino", train, predictions))
-    elif validate:
-        for fold, (fit, held_out) in enumerate(blocked_folds(train)):
-            query = train.take(held_out)
-            predictions, metadata[f"validacao_{fold}"] = run(train.take(fit), query)
-            parts.append(("validacao", query, predictions))
-    predictions, metadata["teste"] = run(train, test)
-    parts.append(("teste", test, predictions))
-    return parts, {key: value for key, value in metadata.items() if value}
+    for key, split, fit, query in requests:
+        predictions, answer = fit_predict(name, fit, query, target, params, tabpfn_model, cache_dir)
+        parts.append((split, query, predictions))
+        if answer:
+            metadata[key] = answer
+    return parts, metadata
 
 
 def predictions_frame(station, target, model, horizon, parts):
@@ -331,7 +326,5 @@ def metrics_from_predictions(df):
             suffix = SPLIT_SUFFIX[split]
             metrics = compute_metrics(part["Real"], part["Predito"])
             row.update({f"{key}_{suffix}": metrics[key] for key in ("RMSE", "MBE", "R2")})
-        if "RMSE_val" in row:
-            row["RMSE_gap"] = row["RMSE_test"] - row["RMSE_val"]
         rows.append(row)
     return pd.DataFrame(rows)

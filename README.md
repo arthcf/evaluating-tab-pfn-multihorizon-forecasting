@@ -178,8 +178,17 @@ computed on the training year) and a revised protocol:
 
 Tuning still uses the paper's grids, at h = 1 on wind speed. The lag window is
 fixed at 3 for every station. In the blocked cross-validation, training rows
-whose lags or target overlap a held-out block are left out; `RMSE_gap` is the
-test RMSE minus the cross-validated RMSE.
+whose lags or target overlap a held-out block are left out.
+
+**Validation and test are separate stages.** By default the runner uses the training
+year only and reports the cross-validated error, and every choice is made on it. The
+test year is predicted only with `--final-test`, in the final round, once every choice
+is closed. That run also reports `RMSE_gap`, the test RMSE minus the cross-validated
+RMSE.
+
+The committed `metrics.csv` files of 26 Dec 2026 predate this separation and still have
+`*_test` and `RMSE_gap` columns. They are kept as a record of what was consulted early;
+they are not the final results and no choice may be based on them.
 
 One quality rule applies to every station. Speed, gust and direction are treated as
 missing in any hour with zero speed but non-zero direction, gust below speed, a value
@@ -194,17 +203,22 @@ python src/machine_learning/tune_stations.py --station all
 python src/machine_learning/run_experiment.py --station all
 
 # TabPFN runs in the Prior Labs cloud, so it is opt-in. The model is pinned to v3_default.
-# --estimate-only prices the requests without spending quota. The cross-validation
-# adds four predictions per horizon; --no-validation skips it.
+# --estimate-only prices the requests of both stages without spending quota.
+# Validation takes four predictions per horizon and the final test, one.
 python src/machine_learning/run_experiment.py --station A318 --models TabPFN --estimate-only
 python src/machine_learning/run_experiment.py --station A318 --models TabPFN
+
+# Final round only: predicts the test year
+python src/machine_learning/run_experiment.py --station all --final-test
 ```
 
 Results go to `results/stations/<station>/<ws|raj>/`: `metrics.csv`,
 `run.json` (row counts and, per model, versions, hyperparameters and, for TabPFN,
 the model requested and the metadata returned by the server) and
 `predictions_<model>.csv.gz`, one row per forecast. Predictions are not versioned.
-`results/stations/metrics_all.csv` gathers the metrics of every station.
+`results/stations/metrics_all.csv` gathers the metrics of every station. The final
+test writes `metrics_test.csv`, `run_test.json` and `predictions_test_<model>.csv.gz`
+beside them, and `metrics_test_all.csv`.
 API answers are stored as they arrive, so an interrupted TabPFN run resumes where
 it stopped.
 
@@ -213,8 +227,10 @@ so the revised protocol adds the cosine for every model. All other features are 
 paper's. `--features paper`, in both scripts, keeps the sine only; its hyperparameters
 and results go to separate `stations_paper_features` folders, for comparison.
 
-The tests check the revised protocol and that `--protocol paper` still gives the
-published Mossoró benchmark metrics:
+The tests check the revised protocol, that the test year cannot change the training
+data, and that `--protocol paper` still gives the published Mossoró benchmark metrics.
+The part of that comparison that predicts the test year only runs with
+`RUN_FINAL_TEST=1`:
 
 ```bash
 python -m unittest discover tests

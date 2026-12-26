@@ -86,6 +86,7 @@ export API_KEY_TABPFN="your_key_here"
 │       ├── preprocesser.py          feature engineering, splitting, metrics
 │       ├── _feature_engineering.py  step 1 — feature justification (Figs 5, 6)
 │       ├── _hyperparams_tuning.py   step 2 — GridSearchCV (Table 4)
+│       ├── tuning_grids.py          search grids shared by both tuning scripts
 │       ├── _train_article.py        step 3 — training and evaluation (Tables 1, 2)
 │       └── _analysis_article.py     step 4 — publication figures (Figs 1, 2, 3, S1)
 └── results/
@@ -192,9 +193,10 @@ python src/machine_learning/run_experiment.py --station A318 --models TabPFN
 ```
 
 Results go to `results/stations/<station>/<ws|raj>/`: `metrics.csv`,
-`run_<model>.json` (versions, hyperparameters, row counts and, for TabPFN, the
-model requested and the metadata returned by the server) and
+`run.json` (row counts and, per model, versions, hyperparameters and, for TabPFN,
+the model requested and the metadata returned by the server) and
 `predictions_<model>.csv.gz`, one row per forecast. Predictions are not versioned.
+`results/stations/metrics_all.csv` gathers the metrics of every station.
 API answers are stored as they arrive, so an interrupted TabPFN run resumes where
 it stopped.
 
@@ -258,11 +260,11 @@ Please read these before attempting an exact numerical replication.
 
 - **The client was updated after the paper.** The published numbers used
   `tabpfn-client==0.2.8`, which let the server choose the model. The repository
-  now pins 0.11.6, which can name TabPFN-3 (`v3_default`) and accepts a seed.
+  now pins 0.11.6, which can name TabPFN-3 (`v3_default`), and the scripts fix its seed.
 - **TabPFN was a remote, unseeded service in the paper.** `TabPFNRegressor()` was instantiated
-  with default settings through `tabpfn-client`, and the library exposes no
-  random seed. Results therefore depend on the model version served by the
-  Prior Labs API at run time. The reported numbers come from runs executed in
+  with default settings through `tabpfn-client`. Version 0.2.8 already accepted
+  `random_state`, but it was left at its default (`None`), so those runs were not
+  seeded. The model version was also chosen by the Prior Labs API at run time. The reported numbers come from runs executed in
   **May 2026** with `tabpfn-client==0.2.8`. This is the largest source of
   irreproducibility in the study, and it applies to its central object.
 - **The four benchmarks are deterministic.** All carry `random_state = 42`,

@@ -185,12 +185,20 @@ class TabPFNRunner(unittest.TestCase):
         self.assertEqual(len(self.calls), 20)
         self.assertTrue(all(c["model_path"] == "v3_default" and c["n_estimators"] == 8 for c in self.calls))
         folder = os.path.join(self.out, "A318", "ws")
-        with open(os.path.join(folder, "run_TabPFN.json")) as f:
+        with open(os.path.join(folder, "run.json")) as f:
             text = f.read()
         self.assertNotIn("secret-token", text)
-        self.assertEqual(json.loads(text)["tabpfn_server_metadata"]["1"]["teste"], {"served": "v3_default"})
+        record = json.loads(text)["models"]["TabPFN"]
+        self.assertEqual(record["server_metadata"]["1"]["teste"], {"served": "v3_default"})
         metrics = pd.read_csv(os.path.join(folder, "metrics.csv"))
         self.assertEqual(set(metrics["Modelo"]), {"Persistence", "TabPFN"})
+        self.assertEqual(set(json.loads(text)["models"]), {"Persistence", "TabPFN"})
+        pd.testing.assert_frame_equal(pd.read_csv(os.path.join(self.out, "metrics_all.csv")), metrics)
+
+    def test_results_of_different_setups_are_not_mixed(self):
+        self.run_main("--models", "Persistence")
+        with self.assertRaises(SystemExit):
+            self.run_main("--models", "Persistence", "--protocol", "paper")
 
     def test_interrupted_run_resumes_without_repeating_requests(self):
         self.fail_after[0] = 7

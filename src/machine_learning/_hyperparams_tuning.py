@@ -33,6 +33,7 @@ from machine_learning.preprocesser import (
     prepare_data_for_horizon,
     temporal_split,
 )
+from machine_learning.tuning_grids import BASE_PARAMS, GRIDS
 
 # %%
 # =====================================================
@@ -53,43 +54,21 @@ MODELS = {
         "estimator": lambda: xgb.XGBRegressor(
             objective="reg:squarederror", random_state=42
         ),
-        "grid": {
-            "n_estimators": [100, 300, 500],
-            "max_depth": [3, 4, 6],
-            "learning_rate": [0.001, 0.01, 0.1],
-            "subsample": [0.8, 1.0],
-            "colsample_bytree": [0.8, 1.0],
-            "min_child_weight": [1, 5],
-        },
+        "grid": GRIDS["XGBoost"],
     },
     "CatBoost": {
         "estimator": lambda: CatBoostRegressor(random_state=42, verbose=0),
-        "grid": {
-            "iterations": [100, 300, 500],
-            "depth": [3, 4, 6],
-            "learning_rate": [0.001, 0.01, 0.1],
-            "l2_leaf_reg": [3, 5],
-            "random_strength": [1, 5],
-        },
+        "grid": GRIDS["CatBoost"],
     },
     "Ridge": {
         "estimator": lambda: Ridge(random_state=42),
-        "grid": {
-            "alpha": [0.01, 0.1, 1.0, 10.0, 100.0],
-            "solver": ["auto", "svd", "cholesky"],
-        },
+        "grid": GRIDS["Ridge"],
     },
     "MLP-50": {
         "estimator": lambda: MLPRegressor(
             max_iter=500, early_stopping=True, random_state=42
         ),
-        "grid": {
-            "hidden_layer_sizes": [(50,), (100,), (50, 50)],
-            "activation": ["relu", "tanh"],
-            "alpha": [0.0001, 0.001, 0.01],
-            "learning_rate_init": [0.001, 0.01],
-            "solver": ["adam", "lbfgs"],
-        },
+        "grid": GRIDS["MLP-50"],
     },
 }
 
@@ -272,13 +251,6 @@ print(f"\nResumo salvo → {summary_path}")
 # GERAR models_tuned.json CONSOLIDADO
 # =====================================================
 # Descomente para gerar:
-
-BASE_PARAMS = {
-    "XGBoost": {"objective": "reg:squarederror", "random_state": 42},
-    "CatBoost": {"random_state": 42, "verbose": 0},
-    "Ridge": {"random_state": 42},
-    "MLP-50": {"max_iter": 500, "early_stopping": True, "random_state": 42, "learning_rate": "adaptive"},
-}
 
 tuned_configs = {}
 for model_name in MODELS:

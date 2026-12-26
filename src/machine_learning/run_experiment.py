@@ -4,9 +4,10 @@
     python src/machine_learning/run_experiment.py --station all --models Persistence Climatology
 
 Results go to ``results/stations/<station>/<target>/``, or to
-``results/paper_protocol/`` with ``--protocol paper`` (see experiment.py). Each model has its own
-prediction and run files, so models can be run separately without overwriting
-each other. TabPFN calls the Prior Labs cloud API and only runs when asked for:
+``results/paper_protocol/`` with ``--protocol paper`` (see experiment.py). Models can be
+run separately: each has its own prediction file, and ``run.json`` and
+``metrics.csv`` keep the entries of the others. ``metrics_all.csv``, in the
+output folder, gathers every station. TabPFN calls the Prior Labs cloud API and only runs when asked for:
 check the cost first with ``--models TabPFN --estimate-only``.
 """
 
@@ -85,8 +86,8 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-def run_model(station, target, model, partitions, params, out_dir, run_info, args):
-    """Run one model over all horizons, then write its predictions and run record."""
+def run_model(station, target, model, partitions, params, out_dir, model_info, args):
+    """Run one model over all horizons, write its predictions and describe the run."""
     frames, server_metadata = [], {}
     cache_dir = os.path.join(out_dir, "tabpfn_calls") if model == TABPFN else None
     for horizon, (train, test) in partitions.items():
@@ -106,19 +107,36 @@ def run_model(station, target, model, partitions, params, out_dir, run_info, arg
             server_metadata[horizon] = metadata
     df = pd.concat(frames, ignore_index=True)
 
-    info = {**run_info, "model": model, "hyperparameters": (params or {}).get(model)}
+    info = {**model_info, "hyperparameters": (params or {}).get(model)}
     if model in PACKAGES:
         info["package"] = {PACKAGES[model]: version(PACKAGES[model])}
     if model == TABPFN:
         info["package"] = {"tabpfn-client": version("tabpfn-client")}
         info["hyperparameters"] = TABPFN_SETTINGS
-        info["tabpfn_model_requested"] = args.tabpfn_model
-        info["tabpfn_server_metadata"] = server_metadata
+        info["model_requested"] = args.tabpfn_model
+        info["server_metadata"] = server_metadata
 
     df.to_csv(os.path.join(out_dir, f"predictions_{model}.csv.gz"), index=False)
-    with open(os.path.join(out_dir, f"run_{model}.json"), "w") as f:
-        json.dump(info, f, indent=2, ensure_ascii=False, default=str)
-    return df
+    return df, info
+
+
+def load_run_record(path, setup):
+    """Read ``run.json``, refusing to mix results obtained on different data."""
+    setup = json.loads(json.dumps(setup))
+    if not os.path.exists(path):
+        return {**setup, "models": {}}
+    with open(path) as f:
+        record = json.load(f)
+    if {key: value for key, value in record.items() if key != "models"} != setup:
+        sys.exit(f"{path} describes a different setup. Use another --output-dir or delete the old results.")
+    return record
+
+
+def write_all_metrics(output_dir):
+    """Rebuild ``metrics_all.csv`` from the tables of every station and target."""
+    paths = [os.path.join(output_dir, station, target, "metrics.csv") for station in STATIONS for target in TARGETS]
+    tables = [pd.read_csv(path) for path in paths if os.path.exists(path)]
+    pd.concat(tables, ignore_index=True).to_csv(os.path.join(output_dir, "metrics_all.csv"), index=False)
 
 
 def estimate_tabpfn(station, target, partitions, args):
@@ -165,6 +183,9 @@ def main(argv=None):
             print(get_api_usage())
 
     commit = git_commit()
+    validation = {"block": str(CV_BLOCK), "folds": CV_FOLDS}
+    if args.protocol == "paper" or args.no_validation:
+        validation = None
     for station in args.station:
         raw, n_masked = load_station_data(station, apply_masks=not args.no_masks)
         for target in args.target:
@@ -179,16 +200,11 @@ def main(argv=None):
             out_dir = os.path.join(args.output_dir, station, target)
             os.makedirs(out_dir, exist_ok=True)
 
-            run_info = {
+            setup = {
                 "station": station,
                 "target": target,
-                "run_at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-                "git_commit": commit,
                 "protocol": args.protocol,
                 "features": args.features,
-                "validation": None
-                if args.protocol == "paper" or args.no_validation
-                else {"block": str(CV_BLOCK), "folds": CV_FOLDS},
                 "window_size": WINDOW_SIZE,
                 "masked_hours": n_masked,
                 "raw_rows": len(raw),
@@ -203,13 +219,25 @@ def main(argv=None):
                 },
             }
 
+            record_path = os.path.join(out_dir, "run.json")
+            record = load_run_record(record_path, setup)
+
             for model in args.models:
-                df = run_model(station, target, model, partitions, params[station], out_dir, run_info, args)
+                model_info = {
+                    "run_at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+                    "git_commit": commit,
+                    "validation": validation,
+                }
+                df, info = run_model(station, target, model, partitions, params[station], out_dir, model_info, args)
+                record["models"][model] = info
+                with open(record_path, "w") as f:
+                    json.dump(record, f, indent=2, ensure_ascii=False, default=str)
                 metrics = metrics_from_predictions(df)
                 # Written after each model, so a later failure loses nothing already done
                 update_metrics(os.path.join(out_dir, "metrics.csv"), metrics)
                 rmse = " ".join(f"h{r.Horizonte}={r.RMSE_test:.3f}" for r in metrics.itertuples())
                 print(f"{station} {target} {model}: RMSE_test {rmse}")
+            write_all_metrics(args.output_dir)
 
 
 if __name__ == "__main__":

@@ -34,43 +34,12 @@ from machine_learning.experiment import (
     split_samples,
     tuned_params_path,
 )
+from machine_learning.tuning_grids import BASE_PARAMS, GRIDS
 
 HORIZON = 1
 TARGET = "ws"
 CV_SPLITS = 3
 
-# Fixed settings and search grids of the paper (_hyperparams_tuning.py)
-BASE_PARAMS = {
-    "XGBoost": {"objective": "reg:squarederror", "random_state": 42},
-    "CatBoost": {"random_state": 42, "verbose": 0},
-    "Ridge": {"random_state": 42},
-    "MLP-50": {"max_iter": 500, "early_stopping": True, "random_state": 42, "learning_rate": "adaptive"},
-}
-GRIDS = {
-    "XGBoost": {
-        "n_estimators": [100, 300, 500],
-        "max_depth": [3, 4, 6],
-        "learning_rate": [0.001, 0.01, 0.1],
-        "subsample": [0.8, 1.0],
-        "colsample_bytree": [0.8, 1.0],
-        "min_child_weight": [1, 5],
-    },
-    "CatBoost": {
-        "iterations": [100, 300, 500],
-        "depth": [3, 4, 6],
-        "learning_rate": [0.001, 0.01, 0.1],
-        "l2_leaf_reg": [3, 5],
-        "random_strength": [1, 5],
-    },
-    "Ridge": {"alpha": [0.01, 0.1, 1.0, 10.0, 100.0], "solver": ["auto", "svd", "cholesky"]},
-    "MLP-50": {
-        "hidden_layer_sizes": [(50,), (100,), (50, 50)],
-        "activation": ["relu", "tanh"],
-        "alpha": [0.0001, 0.001, 0.01],
-        "learning_rate_init": [0.001, 0.01],
-        "solver": ["adam", "lbfgs"],
-    },
-}
 # One thread per fit: the grid search already runs the fits in parallel
 SINGLE_THREAD = {"XGBoost": {"n_jobs": 1}, "CatBoost": {"thread_count": 1}}
 

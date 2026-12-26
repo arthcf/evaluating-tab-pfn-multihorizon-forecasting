@@ -35,6 +35,7 @@ for _ in range(2):  # sobe 2 níveis: machine_learning -> src -> raiz
 
 sys.path.append(os.path.join(PROJECT_ROOT, "src"))
 from extract._load_article_data import load_mossoro_data
+from machine_learning.experiment import TABPFN_MODEL, TABPFN_SETTINGS
 from machine_learning.preprocesser import (
     build_feature_pipeline,
     compute_metrics,
@@ -143,8 +144,8 @@ def get_models():
         "CatBoost": CatBoostRegressor(**CATBOOST_PARAMS),
         "Ridge": Ridge(**RIDGE_PARAMS),
         "MLP-50": MLPRegressor(**MLP_PARAMS),
-        # Versao explicita: o padrao da API passou a ser um modelo mais novo
-        "TabPFN": TabPFNRegressor(model_path="v3_default"),
+        # Versao e parametros explicitos: os padroes da API e do cliente mudaram
+        "TabPFN": TabPFNRegressor(model_path=TABPFN_MODEL, **TABPFN_SETTINGS),
     }
 
 

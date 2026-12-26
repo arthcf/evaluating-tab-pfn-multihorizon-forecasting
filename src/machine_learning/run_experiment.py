@@ -12,8 +12,11 @@ Results go to ``results/stations/<station>/<target>/``, or to
 ``results/paper_protocol/`` with ``--protocol paper`` (see experiment.py). Models can be
 run separately: each has its own prediction file, and ``run.json`` and
 ``metrics.csv`` keep the entries of the others. ``metrics_all.csv``, in the
-output folder, gathers every station. TabPFN calls the Prior Labs cloud API and only runs when asked for:
-check the cost first with ``--models TabPFN --estimate-only``.
+output folder, gathers every station.
+
+TabPFN calls the Prior Labs cloud API and only runs when asked for. Each version is a
+model of its own: TabPFN-3.5 (main), TabPFN-3 (comparison) and TabPFN-4 (final test
+only). Check the cost first with ``--models TabPFN-3.5 --estimate-only``.
 """
 
 import argparse
@@ -39,9 +42,7 @@ from machine_learning.experiment import (
     PROJECT_ROOT,
     PROTOCOLS,
     REFERENCE_MODELS,
-    TABPFN,
-    TABPFN_MODEL,
-    TABPFN_SETTINGS,
+    TABPFN_MODELS,
     TARGETS,
     TUNED_MODELS,
     WINDOW_SIZE,
@@ -52,11 +53,11 @@ from machine_learning.experiment import (
     predictions_frame,
     prepare_features,
     split_samples,
+    stage_requests,
     stations_folder,
-    tabpfn_request_sizes,
 )
 
-MODELS = [*REFERENCE_MODELS, *TUNED_MODELS, TABPFN]
+MODELS = [*REFERENCE_MODELS, *TUNED_MODELS, *TABPFN_MODELS]
 PACKAGES = {"XGBoost": "xgboost", "CatBoost": "catboost", "Ridge": "scikit-learn", "MLP-50": "scikit-learn"}
 
 
@@ -71,14 +72,13 @@ def parse_args(argv=None):
         "--final-test", action="store_true", help="predict the test year; only for the final round, never to choose"
     )
     parser.add_argument("--no-quality-control", action="store_true", help="keep the wind records flagged as suspect")
-    parser.add_argument("--tabpfn-model", default=TABPFN_MODEL, help="model requested from the API (default: TabPFN-3)")
-    parser.add_argument("--estimate-only", action="store_true", help="price the TabPFN requests and stop")
+    parser.add_argument("--estimate-only", action="store_true", help="price the TabPFN requests of the stage and stop")
     parser.add_argument("--output-dir", help="default: a folder in results/ per protocol and feature set")
     args = parser.parse_args(argv)
-    if args.estimate_only and args.models != [TABPFN]:
-        parser.error("--estimate-only needs --models TabPFN")
-    if args.estimate_only and args.final_test:
-        parser.error("--estimate-only already prices both stages")
+    if args.estimate_only and not set(args.models) <= set(TABPFN_MODELS):
+        parser.error("--estimate-only only applies to the TabPFN models")
+    if "TabPFN-4" in args.models and not args.final_test:
+        parser.error("TabPFN-4 is only part of the final test")
     if args.features is None:
         args.features = DEFAULT_FEATURES[args.protocol]
     if args.features != "paper" and args.protocol == "paper":
@@ -105,7 +105,7 @@ def git_commit():
 def run_model(station, target, model, partitions, params, out_dir, model_info, args):
     """Run one model over all horizons, write its predictions and describe the run."""
     frames, server_metadata = [], {}
-    cache_dir = os.path.join(out_dir, "tabpfn_calls") if model == TABPFN else None
+    cache_dir = os.path.join(out_dir, "tabpfn_calls") if model in TABPFN_MODELS else None
     for horizon, (train, test) in partitions.items():
         parts, metadata = evaluate(
             model,
@@ -114,7 +114,6 @@ def run_model(station, target, model, partitions, params, out_dir, model_info, a
             target,
             args.protocol,
             params,
-            args.tabpfn_model,
             cache_dir,
         )
         frames.append(predictions_frame(station, target, model, horizon, parts))
@@ -125,10 +124,9 @@ def run_model(station, target, model, partitions, params, out_dir, model_info, a
     info = {**model_info, "hyperparameters": (params or {}).get(model)}
     if model in PACKAGES:
         info["package"] = {PACKAGES[model]: version(PACKAGES[model])}
-    if model == TABPFN:
+    if model in TABPFN_MODELS:
         info["package"] = {"tabpfn-client": version("tabpfn-client")}
-        info["hyperparameters"] = TABPFN_SETTINGS
-        info["model_requested"] = args.tabpfn_model
+        info["hyperparameters"] = TABPFN_MODELS[model]
         info["server_metadata"] = server_metadata
 
     df.to_csv(os.path.join(out_dir, f"predictions{stage_suffix(args)}_{model}.csv.gz"), index=False)
@@ -155,20 +153,21 @@ def write_all_metrics(output_dir, suffix=""):
     pd.concat(tables, ignore_index=True).to_csv(os.path.join(output_dir, f"metrics{suffix}_all.csv"), index=False)
 
 
-def estimate_tabpfn(station, target, partitions, args):
-    """Print the tokens the API would charge. Only row and column counts are sent."""
+def estimate_tabpfn(model, partitions, protocol):
+    """Price one stage as ``(requests, tokens)``. Only row and column counts are sent."""
     from tabpfn_client import estimate_cost
 
-    version_name = args.tabpfn_model.removesuffix("_default")
-    totals = {}
-    for train, test in partitions.values():
-        for split, fit_rows, query_rows in tabpfn_request_sizes(train, test, args.protocol):
-            shape = [np.empty((rows, train.X.shape[1])) for rows in (fit_rows, query_rows)]
-            quote = estimate_cost(*shape, model_version=version_name, n_estimators=TABPFN_SETTINGS["n_estimators"])
-            requests, tokens = totals.get(split, (0, 0))
-            totals[split] = (requests + 1, tokens + quote.estimated_cost)
-    for split, (requests, tokens) in totals.items():
-        print(f"{station} {target} {split}: {requests} requests, {tokens:,} tokens")
+    settings = TABPFN_MODELS[model]
+    options = {
+        "model_version": settings["model_path"].removesuffix("_default"),
+        "n_estimators": settings.get("n_estimators"),
+    }
+    costs = [
+        estimate_cost(np.empty(fit.X.shape), np.empty(query.X.shape), **options).estimated_cost
+        for train, test in partitions.values()
+        for _, _, fit, query in stage_requests(train, test, protocol)
+    ]
+    return len(costs), sum(costs)
 
 
 def update_metrics(path, new):
@@ -200,7 +199,7 @@ def main(argv=None):
     # Resolve hyperparameters first, so a missing file fails before any work
     params = {s: load_tuned_params(s, args.protocol, args.features) if needs_params else None for s in args.station}
 
-    if TABPFN in args.models:
+    if set(args.models) & set(TABPFN_MODELS):
         from tabpfn_client import get_api_usage, set_access_token
 
         token = os.getenv("API_KEY_TABPFN")
@@ -215,6 +214,7 @@ def main(argv=None):
     if args.protocol == "paper" or args.final_test:
         validation = None
     suffix = stage_suffix(args)
+    estimated_tokens = dict.fromkeys(args.models, 0)
     for station in args.station:
         raw, n_masked = load_station_data(station, quality_control=not args.no_quality_control)
         for target in args.target:
@@ -222,8 +222,23 @@ def main(argv=None):
             partitions = {
                 h: split_samples(build_samples(data, target, h, args.protocol), args.protocol) for h in HORIZONS
             }
+            row_counts = {
+                h: {
+                    "train_rows": len(train),
+                    "test_rows": len(test),
+                    "last_train_target": str(train.target_time.max()),
+                    "first_test_origin": str(test.origin.min()),
+                }
+                for h, (train, test) in partitions.items()
+            }
+            if not args.final_test:
+                partitions = {h: (train, None) for h, (train, _) in partitions.items()}
+
             if args.estimate_only:
-                estimate_tabpfn(station, target, partitions, args)
+                for model in args.models:
+                    requests, tokens = estimate_tabpfn(model, partitions, args.protocol)
+                    estimated_tokens[model] += tokens
+                    print(f"{station} {target} {model}: {requests} requests, {tokens:,} tokens")
                 continue
 
             out_dir = os.path.join(args.output_dir, station, target)
@@ -237,22 +252,11 @@ def main(argv=None):
                 "window_size": WINDOW_SIZE,
                 "masked_hours": n_masked,
                 "raw_rows": len(raw),
-                "horizons": {
-                    h: {
-                        "train_rows": len(train),
-                        "test_rows": len(test),
-                        "last_train_target": str(train.target_time.max()),
-                        "first_test_origin": str(test.origin.min()),
-                    }
-                    for h, (train, test) in partitions.items()
-                },
+                "horizons": row_counts,
             }
 
             record_path = os.path.join(out_dir, f"run{suffix}.json")
             record = load_run_record(record_path, setup)
-            if not args.final_test:
-                partitions = {h: (train, None) for h, (train, _) in partitions.items()}
-
             for model in args.models:
                 model_info = {
                     "run_at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -272,6 +276,10 @@ def main(argv=None):
                 rmse = " ".join(f"h{h}={value:.3f}" for h, value in zip(metrics["Horizonte"], metrics[column]))
                 print(f"{station} {target} {model}: {column} {rmse}")
             write_all_metrics(args.output_dir, suffix)
+
+    if args.estimate_only:
+        for model, tokens in estimated_tokens.items():
+            print(f"Total {model}: {tokens:,} tokens")
 
 
 if __name__ == "__main__":

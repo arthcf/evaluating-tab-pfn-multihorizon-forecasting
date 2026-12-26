@@ -21,6 +21,7 @@ from machine_learning.experiment import (  # noqa: E402
     CV_FOLDS,
     FEATURE_SETS,
     HORIZONS,
+    TABPFN_MODELS,
     TARGETS,
     TEST_START,
     TUNED_MODELS,
@@ -185,7 +186,7 @@ class Runner(unittest.TestCase):
         self.assertFalse(run_experiment.parse_args(["--station", "A318"]).final_test)
 
     def test_tabpfn_is_opt_in(self):
-        self.assertNotIn("TabPFN", run_experiment.parse_args(["--station", "A318"]).models)
+        self.assertFalse(set(run_experiment.parse_args(["--station", "A318"]).models) & set(TABPFN_MODELS))
 
 
 class TabPFNRunner(unittest.TestCase):
@@ -240,25 +241,25 @@ class TabPFNRunner(unittest.TestCase):
 
     def test_run_pins_the_model_and_keeps_other_results(self):
         self.run_main("--models", "Persistence")
-        self.run_main("--models", "TabPFN")
+        self.run_main("--models", "TabPFN-3.5")
         self.assertEqual(len(self.calls), 16)
-        self.assertTrue(all(c["model_path"] == "v3_default" and c["n_estimators"] == 8 for c in self.calls))
+        self.assertTrue(all(c["model_path"] == "v3.5_default" and c["n_estimators"] == 8 for c in self.calls))
         folder = os.path.join(self.out, "A318", "ws")
         with open(os.path.join(folder, "run.json")) as f:
             text = f.read()
         self.assertNotIn("secret-token", text)
-        record = json.loads(text)["models"]["TabPFN"]
-        self.assertEqual(record["server_metadata"]["1"]["validacao_0"], {"served": "v3_default"})
+        record = json.loads(text)["models"]["TabPFN-3.5"]
+        self.assertEqual(record["server_metadata"]["1"]["validacao_0"], {"served": "v3.5_default"})
         metrics = pd.read_csv(os.path.join(folder, "metrics.csv"))
-        self.assertEqual(set(metrics["Modelo"]), {"Persistence", "TabPFN"})
-        self.assertEqual(set(json.loads(text)["models"]), {"Persistence", "TabPFN"})
+        self.assertEqual(set(metrics["Modelo"]), {"Persistence", "TabPFN-3.5"})
+        self.assertEqual(set(json.loads(text)["models"]), {"Persistence", "TabPFN-3.5"})
         pd.testing.assert_frame_equal(pd.read_csv(os.path.join(self.out, "metrics_all.csv")), metrics)
 
     def test_default_run_never_predicts_the_test_year(self):
-        self.run_main("--models", "Persistence", "TabPFN")
+        self.run_main("--models", "Persistence", "TabPFN-3.5")
         folder = os.path.join(self.out, "A318", "ws")
         self.assertFalse([name for name in os.listdir(folder) if "test" in name])
-        for model in ("Persistence", "TabPFN"):
+        for model in ("Persistence", "TabPFN-3.5"):
             predictions = pd.read_csv(
                 os.path.join(folder, f"predictions_{model}.csv.gz"), parse_dates=["Origem", "Tempo_alvo"]
             )
@@ -267,17 +268,17 @@ class TabPFNRunner(unittest.TestCase):
         self.assertFalse([c for c in pd.read_csv(os.path.join(folder, "metrics.csv")) if "test" in c or "gap" in c])
 
     def test_final_test_writes_apart_and_reports_the_gap(self):
-        self.run_main("--models", "TabPFN")
+        self.run_main("--models", "TabPFN-3.5")
         folder = os.path.join(self.out, "A318", "ws")
         with open(os.path.join(folder, "metrics.csv")) as f:
             validation = f.read()
-        self.run_main("--models", "TabPFN", "--final-test")
+        self.run_main("--models", "TabPFN-3.5", "--final-test")
         self.assertEqual(len(self.calls), 20)
         with open(os.path.join(folder, "metrics.csv")) as f:
             self.assertEqual(f.read(), validation)
         metrics = pd.read_csv(os.path.join(folder, "metrics_test.csv"))
         np.testing.assert_allclose(metrics["RMSE_gap"], metrics["RMSE_test"] - metrics["RMSE_val"])
-        predictions = pd.read_csv(os.path.join(folder, "predictions_test_TabPFN.csv.gz"), parse_dates=["Origem"])
+        predictions = pd.read_csv(os.path.join(folder, "predictions_test_TabPFN-3.5.csv.gz"), parse_dates=["Origem"])
         self.assertEqual(set(predictions["Split"]), {"teste"})
         self.assertGreaterEqual(predictions["Origem"].min(), TEST_START)
 
@@ -289,17 +290,33 @@ class TabPFNRunner(unittest.TestCase):
     def test_interrupted_run_resumes_without_repeating_requests(self):
         self.fail_after[0] = 7
         with self.assertRaises(RuntimeError):
-            self.run_main("--models", "TabPFN")
+            self.run_main("--models", "TabPFN-3.5")
         self.fail_after[0] = None
-        self.run_main("--models", "TabPFN")
+        self.run_main("--models", "TabPFN-3.5")
         self.assertEqual(len(self.calls), 16)
 
-    def test_estimate_prices_the_same_requests_and_runs_none(self):
-        self.run_main("--models", "TabPFN", "--estimate-only")
-        self.assertEqual(len(self.quotes), 20)
-        self.assertEqual({q[2]["model_version"] for q in self.quotes}, {"v3"})
+    def test_estimate_prices_the_requested_stage_and_runs_none(self):
+        self.run_main("--models", "TabPFN-3.5", "TabPFN-3", "--estimate-only")
+        self.assertEqual([q[2]["model_version"] for q in self.quotes], ["v3.5"] * 16 + ["v3"] * 16)
+        self.quotes.clear()
+        self.run_main("--models", "TabPFN-4", "--final-test", "--estimate-only")
+        self.assertEqual([q[2] for q in self.quotes], [{"model_version": "v4", "n_estimators": None}] * 4)
         self.assertEqual(self.calls, [])
         self.assertEqual(os.listdir(self.out), [])
+
+    def test_versions_keep_their_own_settings_and_files(self):
+        self.run_main("--models", "TabPFN-3.5")
+        self.run_main("--models", "TabPFN-3")
+        self.assertEqual(self.calls, [TABPFN_MODELS["TabPFN-3.5"]] * 16 + [TABPFN_MODELS["TabPFN-3"]] * 16)
+        folder = os.path.join(self.out, "A318", "ws")
+        for model in ("TabPFN-3.5", "TabPFN-3"):
+            self.assertIn(f"predictions_{model}.csv.gz", os.listdir(folder))
+        metrics = pd.read_csv(os.path.join(folder, "metrics.csv"))
+        self.assertEqual(set(metrics["Modelo"]), {"TabPFN-3.5", "TabPFN-3"})
+
+    def test_tabpfn_4_only_runs_in_the_final_test(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_main("--models", "TabPFN-4")
 
 
 class FeatureSets(unittest.TestCase):

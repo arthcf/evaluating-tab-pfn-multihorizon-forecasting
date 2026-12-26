@@ -46,16 +46,20 @@ CV_FOLDS = 4
 
 REFERENCE_MODELS = ["Persistence", "Climatology"]
 TUNED_MODELS = ["XGBoost", "CatBoost", "Ridge", "MLP-50"]
-TABPFN = "TabPFN"
 
-# TabPFN-3 with the ensemble settings the paper's client (0.2.8) sent by default.
-# The version is always named, because the API default moves to newer models.
-TABPFN_MODEL = "v3_default"
-TABPFN_SETTINGS = {
-    "n_estimators": 8,
-    "softmax_temperature": 0.9,
-    "average_before_softmax": False,
-    "random_state": 0,
+# What each TabPFN version sends to the API. The version is always named, because the
+# API default moves to newer models. TabPFN-3 keeps the settings the paper's client
+# (0.2.8) sent by default; the newer versions leave theirs to the server.
+TABPFN_MODELS = {
+    "TabPFN-3.5": {"model_path": "v3.5_default", "n_estimators": 8, "random_state": 0},
+    "TabPFN-3": {
+        "model_path": "v3_default",
+        "n_estimators": 8,
+        "softmax_temperature": 0.9,
+        "average_before_softmax": False,
+        "random_state": 0,
+    },
+    "TabPFN-4": {"model_path": "v4_default", "random_state": 0},
 }
 
 SPLIT_SUFFIX = {"treino": "train", "validacao": "val", "teste": "test"}
@@ -187,7 +191,7 @@ def _climatology(y_train, train_time, time):
     return np.where(np.isnan(values), fallback, values)
 
 
-def build_estimator(name, params=None, tabpfn_model=None):
+def build_estimator(name, params=None):
     if name == "XGBoost":
         from xgboost import XGBRegressor
 
@@ -204,20 +208,20 @@ def build_estimator(name, params=None, tabpfn_model=None):
         from sklearn.neural_network import MLPRegressor
 
         return MLPRegressor(**params[name])
-    if name == TABPFN:
+    if name in TABPFN_MODELS:
         from tabpfn_client import TabPFNRegressor
 
-        return TabPFNRegressor(model_path=tabpfn_model or TABPFN_MODEL, **TABPFN_SETTINGS)
+        return TabPFNRegressor(**TABPFN_MODELS[name])
     raise ValueError(f"Unknown model {name!r}")
 
 
-def _tabpfn_call(train_X, train_y, query_X, model_name, cache_dir):
+def _tabpfn_call(name, train_X, train_y, query_X, cache_dir):
     """Run one cloud prediction, or reuse the stored answer to the same request.
 
     Every answer is stored as soon as it arrives, so a run interrupted by the
     daily quota resumes without paying again for what is already done.
     """
-    digest = hashlib.sha256(json.dumps([model_name, TABPFN_SETTINGS], sort_keys=True).encode())
+    digest = hashlib.sha256(json.dumps(TABPFN_MODELS[name], sort_keys=True).encode())
     for array in (train_X, train_y, query_X):
         digest.update(np.ascontiguousarray(array).tobytes())
     path = os.path.join(cache_dir, f"{digest.hexdigest()[:24]}.json") if cache_dir else None
@@ -226,7 +230,7 @@ def _tabpfn_call(train_X, train_y, query_X, model_name, cache_dir):
             stored = json.load(f)
         return np.asarray(stored["predictions"]), stored["metadata"]
 
-    model = build_estimator(TABPFN, tabpfn_model=model_name)
+    model = build_estimator(name)
     model.fit(train_X, train_y)
     predictions = np.asarray(model.predict(query_X), dtype=float)
     metadata = getattr(model, "_last_meta", {})
@@ -238,7 +242,7 @@ def _tabpfn_call(train_X, train_y, query_X, model_name, cache_dir):
     return predictions, metadata
 
 
-def fit_predict(name, train, query, target, params=None, tabpfn_model=None, cache_dir=None):
+def fit_predict(name, train, query, target, params=None, cache_dir=None):
     """Fit one model on ``train`` and predict ``query``.
 
     Returns:
@@ -252,45 +256,39 @@ def fit_predict(name, train, query, target, params=None, tabpfn_model=None, cach
 
     scaler = StandardScaler().fit(train.X)
     train_X, query_X, train_y = scaler.transform(train.X), scaler.transform(query.X), train.y.to_numpy()
-    if name == TABPFN:
-        return _tabpfn_call(train_X, train_y, query_X, tabpfn_model or TABPFN_MODEL, cache_dir)
+    if name in TABPFN_MODELS:
+        return _tabpfn_call(name, train_X, train_y, query_X, cache_dir)
     model = build_estimator(name, params)
     model.fit(train_X, train_y)
     return np.asarray(model.predict(query_X)), {}
 
 
-def tabpfn_request_sizes(train, test, protocol="revised"):
-    """``(split, train_rows, predicted_rows)`` of the requests of both stages."""
+def stage_requests(train, test, protocol="revised"):
+    """List the ``(key, split, fit, query)`` predictions of one stage.
+
+    ``test`` is None for the validation, which only sees the training period:
+    blocked cross-validation in ``revised``, in-sample error in ``paper``.
+    """
+    if test is not None:
+        return [("teste", "teste", train, test)]
     if protocol == "paper":
-        sizes = [("treino", len(train), len(train))]
-    else:
-        sizes = [("validacao", int(fit.sum()), int(held_out.sum())) for fit, held_out in blocked_folds(train)]
-    return [*sizes, ("teste", len(train), len(test))]
+        return [("treino", "treino", train, train)]
+    return [
+        (f"validacao_{fold}", "validacao", train.take(fit), train.take(held_out))
+        for fold, (fit, held_out) in enumerate(blocked_folds(train))
+    ]
 
 
-def evaluate(name, train, test, target, protocol="revised", params=None, tabpfn_model=None, cache_dir=None):
-    """Run one stage: validation when ``test`` is None, otherwise the final test.
-
-    Validation only sees the training period: blocked cross-validation in
-    ``revised``, in-sample error in ``paper``.
+def evaluate(name, train, test, target, protocol="revised", params=None, cache_dir=None):
+    """Run one model over the predictions of one stage (see ``stage_requests``).
 
     Returns:
         tuple: ``(parts, metadata)``. ``parts`` is a list of
         ``(split, samples, predictions)``.
     """
-    if test is not None:
-        requests = [("teste", "teste", train, test)]
-    elif protocol == "paper":
-        requests = [("treino", "treino", train, train)]
-    else:
-        requests = [
-            (f"validacao_{fold}", "validacao", train.take(fit), train.take(held_out))
-            for fold, (fit, held_out) in enumerate(blocked_folds(train))
-        ]
-
     parts, metadata = [], {}
-    for key, split, fit, query in requests:
-        predictions, answer = fit_predict(name, fit, query, target, params, tabpfn_model, cache_dir)
+    for key, split, fit, query in stage_requests(train, test, protocol):
+        predictions, answer = fit_predict(name, fit, query, target, params, cache_dir)
         parts.append((split, query, predictions))
         if answer:
             metadata[key] = answer

@@ -15,7 +15,7 @@ A machine-readable citation is provided in [`CITATION.cff`](CITATION.cff).
 
 ## Abstract
 
-We evaluate TabPFN — a transformer-based tabular foundation model applied zero-shot, without task-specific training — for hourly 10 m wind speed and wind gust forecasting at an INMET station in the Brazilian semi-arid, using two years of observations and four horizons (h = 1, 3, 6, 12). It is compared against four cross-validation-tuned benchmarks spanning three model families: Ridge, XGBoost, CatBoost and MLP. At h = 1 TabPFN outperforms every benchmark (R² = 0.835 for wind speed, R² = 0.876 for gust), but the advantage dissipates as the horizon grows and tuned gradient boosting wins at h = 12. The degradation tracks a widening train–test RMSE gap, which we interpret as the i.i.d. synthetic prior failing to encode temporal dependence.
+We evaluate TabPFN — a transformer-based tabular foundation model applied zero-shot, without task-specific training — for hourly 10 m wind speed and wind gust forecasting at an INMET station in the Brazilian semi-arid, using two years of observations and four horizons (h = 1, 3, 6, 12). It is compared against four cross-validation-tuned benchmarks spanning three model families: Ridge, XGBoost, CatBoost and MLP. At h = 1 TabPFN outperforms every benchmark (R² = 0.835 for wind speed, R² = 0.876 for gust), but the advantage dissipates as the horizon grows and tuned gradient boosting wins at h = 12. The degradation tracks a widening train–test RMSE gap.
 
 ## Requirements
 
@@ -33,9 +33,9 @@ Python **3.12**. Exact versions used for the reported experiments:
 These pins are load-bearing: the lag-window ablation behind Figure 5 reproduces
 bit-for-bit under this environment, and does not under earlier library versions.
 
-TabPFN-3 is accessed through the Prior Labs API rather than run locally, so
-`src/machine_learning/_train_article.py` needs an API key. The other three
-scripts run offline.
+TabPFN is accessed through the Prior Labs API rather than run locally, so
+`src/machine_learning/_train_article.py` and the TabPFN models of
+`src/machine_learning/run_experiment.py` need an API key. Everything else runs offline.
 
 ## Installation
 
@@ -186,6 +186,12 @@ The test year is predicted only with `--final-test`, meant for the final round, 
 choices are closed. That run also reports `RMSE_gap`, the test RMSE minus the
 cross-validated RMSE.
 
+Two features of this validation matter when reading its numbers. The folds alternate
+weekly blocks, so models are also fitted on weeks later than the predicted one: the error
+measures generalisation within the year, not to a future year. And the benchmarks are
+tuned on the same training year, which makes their cross-validated error slightly
+optimistic; TabPFN is not tuned. Neither affects the test year.
+
 One quality rule applies to every station. Speed, gust and direction are treated as
 missing in any hour with zero speed but non-zero direction, gust below speed, a value
 outside 0–75 m/s or 0–360°, or the same value for 6 h or more. The first three checks
@@ -198,19 +204,30 @@ calm from a failed sensor, so it drops both. `--no-quality-control` turns it off
 python src/machine_learning/tune_stations.py --station all
 python src/machine_learning/run_experiment.py --station all
 
-# TabPFN runs in the Prior Labs cloud, so it is opt-in. The model is pinned to v3_default.
-# --estimate-only prices the requests of both stages without spending quota.
+# TabPFN runs in the Prior Labs cloud, so it is opt-in.
+# --estimate-only prices the requests of the stage without spending quota.
 # Validation takes four predictions per horizon and the final test, one.
-python src/machine_learning/run_experiment.py --station A318 --models TabPFN --estimate-only
-python src/machine_learning/run_experiment.py --station A318 --models TabPFN
+python src/machine_learning/run_experiment.py --station A318 --models TabPFN-3.5 TabPFN-3 --estimate-only
+python src/machine_learning/run_experiment.py --station A318 --models TabPFN-3.5 TabPFN-3
 
 # Final round only: predicts the test year
 python src/machine_learning/run_experiment.py --station all --final-test
+python src/machine_learning/run_experiment.py --station all --models TabPFN-3.5 TabPFN-3 TabPFN-4 --final-test
 ```
+
+Each TabPFN version is a model of its own, with its own predictions and metrics:
+
+| Model | API name | Role | Settings |
+|---|---|---|---|
+| `TabPFN-3.5` | `v3.5_default` | main model | server defaults, 8 estimators |
+| `TabPFN-3` | `v3_default` | comparison between versions | those sent by the paper's client |
+| `TabPFN-4` | `v4_default` | final test only | server defaults |
+
+All use seed 0. The settings are in `TABPFN_MODELS`, in `experiment.py`.
 
 Results go to `results/stations/<station>/<ws|raj>/`: `metrics.csv`,
 `run.json` (row counts and, per model, versions, hyperparameters and, for TabPFN,
-the model requested and the metadata returned by the server) and
+the settings requested and the metadata returned by the server) and
 `predictions_<model>.csv.gz`, one row per forecast. Predictions are not versioned.
 `results/stations/metrics_all.csv` gathers the metrics of every station. The final
 test writes `metrics_test.csv`, `run_test.json` and `predictions_test_<model>.csv.gz`

@@ -1,18 +1,19 @@
 # Data
 
-Hourly surface observations from the automatic weather station operated by
-**INMET** (Instituto Nacional de Meteorologia, Brazil) at **Mossoró, Rio Grande
-do Norte** (−4.90°, −37.37°; Köppen–Geiger BSh, Brazilian semi-arid).
+Hourly surface observations from ten automatic weather stations operated by
+**INMET** (Instituto Nacional de Meteorologia, Brazil). The submitted paper uses
+**Mossoró, Rio Grande do Norte** (A318; −4.90°, −37.37°; Köppen–Geiger BSh,
+Brazilian semi-arid).
 
-| File | Period | Records |
-|---|---|---|
-| `inmet-mossoro-2023-2024.csv` | 16 Aug 2023 – 15 Aug 2024 | 8,807 |
-| `inmet-mossoro-2024-2025.csv` | 16 Aug 2024 – 16 Aug 2025 | 8,783 |
+`stations/<code>.csv` holds one station, from 16 Aug 2023 00 UTC to 16 Aug 2025
+23 UTC, with 17,568 hourly records. The codes are in `STATIONS`, in
+`src/extract/_load_article_data.py`.
 
-`stations/<code>.csv` holds the other nine stations (A316, A309, A354, A206, A355,
-A410, F501, A898, A827), from 16 Aug 2023 00 UTC to 16 Aug 2025 23 UTC, in the
-same format. They come from the annual files of the INMET portal, downloaded on
-25 Dec 2026, with no value corrected.
+- **A318** joins the two INMET exports used in the paper (Aug 2023 – Aug 2024 and
+  Aug 2024 – Aug 2025). The rows are unchanged; the 24 hours of 16 Aug 2024, equal
+  in both files, appear once. The two original files are in commit `8489202`.
+- **The other nine** come from the annual files of the INMET portal, downloaded on
+  25 Dec 2026, with no value corrected.
 
 Suspect wind records stay in the files. The loader turns them into missing values
 before lags and targets are built, with one rule for every station
@@ -23,14 +24,14 @@ before lags and targets are built, with one rule for every station
 Downloaded from the INMET open data portal:
 **https://portal.inmet.gov.br/dadoshistoricos**
 
-Select the Mossoró/RN automatic station and the date range above. INMET
+Select the automatic station and the date range above. INMET
 distributes these records as open public data; they are redistributed here
 under INMET's terms of use, for the sole purpose of reproducing the results in
 the paper.
 
 ## File format
 
-The files are kept exactly as exported by INMET — do not re-encode them, the
+The files keep the INMET export format — do not re-encode them, the
 loader depends on these conventions:
 
 - `;` field delimiter, `,` decimal separator, every value double-quoted
@@ -53,10 +54,8 @@ loader depends on these conventions:
 | `Radiacao (KJ/m²)` | Global solar radiation — **dropped**, excessive missingness | kJ m⁻² |
 | `Chuva (mm)` | Precipitation — **dropped**, excessive missingness | mm |
 
-Missing values are pervasive in the first rows of each file and are removed by
-the pipeline's `dropna()` after feature construction. Gaps in the retained
-variables amount to ≤0.4% of the series.
+Missing values are removed by the pipeline's `dropna()` after feature construction.
+In Mossoró, gaps in the retained variables amount to ≤0.4% of the series.
 
-Loading is handled by `src/extract/_load_article_data.py::load_mossoro_data`,
-which concatenates both files, sorts chronologically, de-duplicates timestamps
-and collapses `Data` + `Hora (UTC)` into a single `Datetime` column.
+Loading is handled by `src/extract/_load_article_data.py::load_station_data`,
+which collapses `Data` + `Hora (UTC)` into a single `Datetime` column.

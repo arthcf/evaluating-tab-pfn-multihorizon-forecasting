@@ -73,9 +73,7 @@ export API_KEY_TABPFN="your_key_here"
 ├── .env.example
 ├── data/
 │   ├── README.md                    provenance, format and variable dictionary
-│   ├── inmet-mossoro-2023-2024.csv  raw INMET hourly records
-│   ├── inmet-mossoro-2024-2025.csv
-│   └── stations/                    other nine stations, same format
+│   └── stations/<code>.csv          raw INMET hourly records, one file per station
 ├── model_configs/
 │   ├── models.json                  default hyperparameters
 │   ├── models_tuned.json            selected hyperparameters (paper Table 4)

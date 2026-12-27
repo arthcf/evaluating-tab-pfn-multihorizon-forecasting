@@ -126,7 +126,8 @@ benchmarks with the parameters in `models.json`. Only the training year is used,
 the `TimeSeriesSplit` of steps 2 and 3, and all sets are scored on the same hours.
 The script prints how much each window's RMSE exceeds the best one, on average and by
 target, horizon, model and station, and the window with the lowest mean increase.
-`window_size` itself is set in steps 2 and 3. Outputs go to `results/feature_engineering/`:
+Steps 2 and 3 use that window, six lags (`window_size=6`), and the derived features.
+Six is also the largest window tested. Outputs go to `results/feature_engineering/`:
 
 - `val_features_comparison.csv`, 1,600 validation RMSEs, saved one by one, so an
   interrupted run resumes from there;
@@ -198,7 +199,8 @@ columns of the submitted version.
 | Wind quality | no rule | suspect records become missing, same rule for all (`mask_suspect_wind`) |
 | Target | *h* rows ahead | exactly *h* hours ahead |
 | Split | 50/50 by row count | 16 Aug 2024 00 UTC for every station |
-| Lag window and derived features | compared on the Mossoró test period | compared on the validation folds of ten stations |
+| Lag window | 3, compared on the Mossoró test period | 6, compared on the validation folds of ten stations |
+| Derived features | compared on the Mossoró test period | compared on the validation folds of ten stations |
 | Tuning | Mossoró | per station, same grids |
 | Scaling | all features; in tuning, fit once before the folds | sine and cosine columns left as they are; fit inside each fold |
 | Hour of the day and day of the year | sine | sine and cosine |
@@ -248,9 +250,9 @@ Feature engineering (`preprocesser.py::build_feature_pipeline`), in order:
    temperature, humidity, dew point and pressure, replacing the eight source
    Max/Min columns, which correlate above 0.92 in the training year of every station; plus first differences of
    instantaneous pressure and temperature (barometric and thermal tendencies).
-3. **Autoregressive lags** — the target at t−1, t−2, t−3. The submitted window was
-   selected by the ablation in Figure 5; step 1 now compares the windows on the
-   validation folds.
+3. **Autoregressive lags** — the target at t−1 to t−6, the window with the lowest
+   mean increase in validation RMSE in step 1. The submitted version used t−1 to t−3,
+   selected by the ablation in Figure 5.
 
 Solar radiation and precipitation are dropped for excessive missingness. All
 derived features use backward-looking operations only (`.diff()`, `.shift()`),

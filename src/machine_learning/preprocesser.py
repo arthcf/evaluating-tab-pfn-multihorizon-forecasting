@@ -111,8 +111,9 @@ def create_derived_features(df):
 def create_lag_features(df, window_size=1, lag_cols=None):
     """Add autoregressive lags t-1 ... t-window_size.
 
-    The paper lags only the target column, with ``window_size=3``; that value
-    was selected by the ablation over {0, 1, 3, 6} shown in Figure 5.
+    Only the target column is lagged, with ``window_size=6``: the window with the
+    lowest mean increase in validation RMSE over {0, 1, 3, 6}, on ten stations.
+    The submitted version used 3.
 
     Args:
         df: engineered DataFrame.

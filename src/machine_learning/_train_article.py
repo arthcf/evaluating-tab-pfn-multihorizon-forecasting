@@ -151,7 +151,7 @@ data = data.drop(columns=drop_columns)
 data["Datetime"] = pd.to_datetime(data["Datetime"])
 data = data.sort_values("Datetime").reset_index(drop=True)
 
-data = build_feature_pipeline(data, window_size=3, lag_cols=[TARGET_COL])
+data = build_feature_pipeline(data, window_size=6, lag_cols=[TARGET_COL])
 
 # As linhas incompletas só saem em prepare_data_for_horizon, depois do shift do alvo
 print(f"Total de horas: {len(data)} | Completas: {len(data.dropna())}")

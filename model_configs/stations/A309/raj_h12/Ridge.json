@@ -1,0 +1,118 @@
+{
+  "model": "Ridge",
+  "best_params": {
+    "alpha": 1.0,
+    "solver": "auto"
+  },
+  "summary": {
+    "model": "Ridge",
+    "best_rmse_cv": 2.0769,
+    "std_rmse_cv": 0.0643,
+    "n_candidates": 15,
+    "cv_folds": 3,
+    "elapsed_seconds": 0.3
+  },
+  "top5_candidates": [
+    {
+      "rank_test_score": 1,
+      "mean_test_score": -2.076917242678162,
+      "std_test_score": 0.06431308249202693,
+      "mean_train_score": -1.8671025682134543,
+      "std_train_score": 0.0759443021504986,
+      "params": {
+        "alpha": 1.0,
+        "solver": "auto"
+      }
+    },
+    {
+      "rank_test_score": 1,
+      "mean_test_score": -2.076917242678162,
+      "std_test_score": 0.06431308249202693,
+      "mean_train_score": -1.8671025682134543,
+      "std_train_score": 0.0759443021504986,
+      "params": {
+        "alpha": 1.0,
+        "solver": "cholesky"
+      }
+    },
+    {
+      "rank_test_score": 3,
+      "mean_test_score": -2.0769172426781624,
+      "std_test_score": 0.06431308249202805,
+      "mean_train_score": -1.8671025682134543,
+      "std_train_score": 0.0759443021504985,
+      "params": {
+        "alpha": 1.0,
+        "solver": "svd"
+      }
+    },
+    {
+      "rank_test_score": 4,
+      "mean_test_score": -2.0886798379243294,
+      "std_test_score": 0.07387868769756238,
+      "mean_train_score": -1.8670741459680318,
+      "std_train_score": 0.07598240518738622,
+      "params": {
+        "alpha": 0.1,
+        "solver": "auto"
+      }
+    },
+    {
+      "rank_test_score": 4,
+      "mean_test_score": -2.0886798379243294,
+      "std_test_score": 0.07387868769756238,
+      "mean_train_score": -1.8670741459680318,
+      "std_train_score": 0.07598240518738622,
+      "params": {
+        "alpha": 0.1,
+        "solver": "cholesky"
+      }
+    }
+  ],
+  "config": {
+    "horizon": 12,
+    "scoring": "neg_root_mean_squared_error",
+    "train_end": "2024-08-15 11:00:00",
+    "train_samples": 6716,
+    "n_features": 23,
+    "feature_cols": [
+      "Temp. Ins. (C)",
+      "Umi. Ins. (%)",
+      "Pto Orvalho Ins. (C)",
+      "Pressao Ins. (hPa)",
+      "Raj. Vento (m/s)",
+      "wind_sin_10m",
+      "wind_cos_10m",
+      "hour_sin",
+      "hour_cos",
+      "day_sin",
+      "day_cos",
+      "temp_amplitude",
+      "umi_amplitude",
+      "orvalho_amplitude",
+      "pressao_amplitude",
+      "pressao_gradient",
+      "temp_gradient",
+      "Raj. Vento (m/s)_lag1",
+      "Raj. Vento (m/s)_lag2",
+      "Raj. Vento (m/s)_lag3",
+      "Raj. Vento (m/s)_lag4",
+      "Raj. Vento (m/s)_lag5",
+      "Raj. Vento (m/s)_lag6"
+    ],
+    "grid_searched": {
+      "alpha": [
+        0.01,
+        0.1,
+        1.0,
+        10.0,
+        100.0
+      ],
+      "solver": [
+        "auto",
+        "svd",
+        "cholesky"
+      ]
+    }
+  }
+}

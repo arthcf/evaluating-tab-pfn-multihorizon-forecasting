@@ -2,8 +2,9 @@
 # =====================================================
 # OTIMIZAÇÃO DE HIPERPARÂMETROS
 # GridSearchCV + TimeSeriesSplit por modelo × horizonte
-# Uso: python _hyperparams_tuning.py --station A309
-# Salva resultados em model_configs/stations/<estação>/
+# Uma rodada por estação, alvo e horizonte
+# Uso: python _hyperparams_tuning.py --station A309 --target raj --horizon 6
+# Salva resultados em model_configs/stations/<estação>/<alvo>_h<horizonte>/
 # =====================================================
 
 import argparse
@@ -44,15 +45,19 @@ from machine_learning.preprocesser import (
 
 parser = argparse.ArgumentParser(allow_abbrev=False)
 parser.add_argument("--station", default="A318", choices=list(STATIONS))
-STATION = parser.parse_args([] if "ipykernel" in sys.modules else None).station  # no notebook, usa o padrão
+parser.add_argument("--target", default="ws", choices=["ws", "raj"])
+parser.add_argument("--horizon", type=int, default=1, choices=[1, 3, 6, 12])
+args = parser.parse_args([] if "ipykernel" in sys.modules else None)  # no notebook, usa os padrões
 
-HORIZON = 1
-TARGET_COL = "Vel. Vento (m/s)"
+STATION = args.station
+HORIZON = args.horizon
+TARGET_COL = "Vel. Vento (m/s)" if args.target == "ws" else "Raj. Vento (m/s)"
+RUN_NAME = f"{args.target}_h{HORIZON}"
 CV_SPLITS = 3
 SCORING = "neg_root_mean_squared_error"
 FORCE_RERUN = False  # True para ignorar resultados existentes
 
-TUNED_DIR = os.path.join(PROJECT_ROOT, "model_configs", "stations", STATION)
+TUNED_DIR = os.path.join(PROJECT_ROOT, "model_configs", "stations", STATION, RUN_NAME)
 
 MODELS = {
     "XGBoost": {
@@ -144,7 +149,7 @@ print(f"Features: {[c for c in data.columns if c != 'Datetime']}\n")
 
 # %%
 # =====================================================
-# OTIMIZAÇÃO: h=1 como referência para todos os horizontes
+# OTIMIZAÇÃO: um alvo e um horizonte por rodada
 # =====================================================
 
 os.makedirs(TUNED_DIR, exist_ok=True)
@@ -162,16 +167,27 @@ def with_scaler(model):
     return Pipeline([("scaler", FeatureScaler()), ("model", model)])
 
 
-print(f"HORIZONTE h={HORIZON} | Treino: {len(X_train)} amostras | Features: {len(feat_cols)}")
+print(f"{STATION} | {TARGET_COL} | HORIZONTE h={HORIZON} | Treino: {len(X_train)} amostras | Features: {len(feat_cols)}")
 print(f"{'='*60}")
 
 for model_name, cfg in MODELS.items():
     out_path = result_path(model_name)
+    config = {
+        "horizon": HORIZON,
+        "scoring": SCORING,
+        "train_end": str(dt_train.max()),
+        "train_samples": len(X_train),
+        "n_features": len(feat_cols),
+        "feature_cols": feat_cols,
+        "grid_searched": cfg["grid"],
+    }
 
     if not FORCE_RERUN and os.path.exists(out_path):
         print(f"  {model_name}: já otimizado → {out_path} (use FORCE_RERUN=True para refazer)")
         with open(out_path) as f:
             existing = json.load(f)
+        if existing["config"] != json.loads(json.dumps(config)):
+            sys.exit(f"{out_path} foi feito com outros dados, features ou grade. Apague-o ou use FORCE_RERUN=True.")
         summary.append(existing["summary"])
         continue
 
@@ -247,15 +263,7 @@ for model_name, cfg in MODELS.items():
             "elapsed_seconds": round(elapsed, 1),
         },
         "top5_candidates": top5,
-        "config": {
-            "horizon": HORIZON,
-            "scoring": SCORING,
-            "train_end": str(dt_train.max()),
-            "train_samples": len(X_train),
-            "n_features": len(feat_cols),
-            "feature_cols": feat_cols,
-            "grid_searched": cfg["grid"],
-        },
+        "config": config,
     }
 
     with open(out_path, "w") as f:
@@ -315,12 +323,14 @@ print(f"Configs consolidadas → {out}")
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "tuning", STATION)
+PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "tuning", STATION, RUN_NAME)
 SAVE_HTML = True
+SHOW_FIGURES = False  # True para abrir cada figura no navegador
 
 
 def show(fig, name):
-    fig.show()
+    if SHOW_FIGURES:
+        fig.show()
     if SAVE_HTML:
         os.makedirs(PLOTS_DIR, exist_ok=True)
         fig.write_html(os.path.join(PLOTS_DIR, f"{name}.html"))
@@ -337,7 +347,7 @@ DEFAULT_MODELS = {
 }
 
 print(f"\n{'='*60}")
-print("COMPARAÇÃO: DEFAULT vs TUNADO (CV no treino, h=1)")
+print(f"COMPARAÇÃO: DEFAULT vs TUNADO (CV no treino, {RUN_NAME})")
 print(f"{'='*60}")
 
 from sklearn.model_selection import cross_val_score
@@ -409,7 +419,7 @@ fig_comp.add_trace(go.Bar(
 ))
 fig_comp.update_layout(
     barmode="group",
-    title="RMSE(CV): Default vs Tunado — h=1",
+    title=f"RMSE(CV): Default vs Tunado — {STATION}, {RUN_NAME}",
     yaxis_title="RMSE (m/s)",
     height=450,
 )
@@ -458,7 +468,7 @@ for i, model_name in enumerate(MODELS, 1):
     fig_top5.update_yaxes(title_text="RMSE (m/s)" if i == 1 else "", row=1, col=i)
 
 fig_top5.update_layout(
-    title="Top 5 Candidatos por Modelo — GridSearchCV (h=1)",
+    title=f"Top 5 Candidatos por Modelo — GridSearchCV ({STATION}, {RUN_NAME})",
     height=450,
     width=350 * n_models,
 )

@@ -78,7 +78,7 @@ export API_KEY_TABPFN="your_key_here"
 │   ├── models.json                  default hyperparameters
 │   ├── models_tuned.json            selected hyperparameters (paper Table 4)
 │   ├── tuned/                       per-model GridSearchCV output, incl. top-5 candidates
-│   └── stations/<code>/             the same two, per station, written by step 2
+│   └── stations/<code>/<target>_h<h>/  the same two, per station, target and horizon (step 2)
 ├── src/
 │   ├── extract/
 │   │   └── _load_article_data.py    INMET CSV loader
@@ -136,18 +136,19 @@ Six is also the largest window tested. Outputs go to `results/feature_engineerin
 ### 2. Hyperparameter tuning — Table 4
 
 ```bash
-python src/machine_learning/_hyperparams_tuning.py --station A309
+python src/machine_learning/_hyperparams_tuning.py --station A309 --target ws --horizon 6
 ```
 
 `GridSearchCV` with a 3-fold `TimeSeriesSplit`, optimising RMSE. Writes
 per-model JSON and the consolidated `models_tuned.json` to
-`model_configs/stations/<code>/`. The default station is Mossoró (A318).
-Idempotent — already-tuned models are skipped unless `FORCE_RERUN = True`.
+`model_configs/stations/<code>/<target>_h<h>/`. The defaults are Mossoró (A318),
+wind speed and h = 1. Idempotent — already-tuned models are skipped unless
+`FORCE_RERUN = True`, and the script stops if they came from other data, features or grid.
 
-Tuning is performed **only at h = 1 on wind speed**; the selected
-hyperparameters are then reused for all horizons and both targets. This is
-acknowledged as a limitation in the paper and, if anything, disfavours the
-benchmarks rather than TabPFN.
+Run once per station, target and horizon: step 3 fits each model with the
+hyperparameters tuned for its own target and horizon, and stops if any is missing.
+The submitted version tuned only wind speed at h = 1 and reused the result for all
+horizons and both targets.
 
 ### 3. Training and evaluation — Tables 1 and 2
 
@@ -201,7 +202,7 @@ columns of the submitted version.
 | Split | 50/50 by row count | 16 Aug 2024 00 UTC for every station |
 | Lag window | 3, compared on the Mossoró test period | 6, compared on the validation folds of ten stations |
 | Derived features | compared on the Mossoró test period | compared on the validation folds of ten stations |
-| Tuning | Mossoró | per station, same grids |
+| Tuning | Mossoró, wind speed, h = 1 | per station, target and horizon, same grids |
 | Scaling | all features; in tuning, fit once before the folds | sine and cosine columns left as they are; fit inside each fold |
 | Hour of the day and day of the year | sine | sine and cosine |
 | Error inside the training year | in-sample | in-sample and validation with `TimeSeriesSplit` |

@@ -21,7 +21,7 @@ for _ in range(2):
     PROJECT_ROOT = os.path.dirname(PROJECT_ROOT)
 
 sys.path.append(os.path.join(PROJECT_ROOT, "src"))
-from extract._load_article_data import load_mossoro_data
+from extract._load_article_data import load_station_data
 from machine_learning.preprocesser import (
     create_temporal_features,
     prepare_data_for_horizon,
@@ -59,7 +59,7 @@ def show(fig, name):
 # 1: CARGA DOS DADOS
 # =====================================================
 
-df_mossoro = load_mossoro_data()
+df_mossoro = load_station_data("A318")
 
 wind_dir_rad = np.deg2rad(df_mossoro["Dir. Vento (m/s)"])
 df_mossoro["wind_sin_10m"] = np.sin(wind_dir_rad)

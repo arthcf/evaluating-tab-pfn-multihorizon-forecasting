@@ -1,0 +1,5 @@
+model,best_rmse_cv,std_rmse_cv,n_candidates,cv_folds,elapsed_seconds
+XGBoost,1.0153,0.1633,216,3,47.1
+CatBoost,0.9064,0.1369,108,3,41.8
+Ridge,0.932,0.1548,15,3,0.3
+MLP-50,0.8489,0.1466,72,3,99.3

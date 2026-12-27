@@ -26,6 +26,7 @@ for _ in range(2):
 sys.path.append(os.path.join(PROJECT_ROOT, "src"))
 from extract._load_article_data import STATIONS, load_station_data
 from machine_learning.preprocesser import (
+    TEST_START,
     FeatureScaler,
     create_derived_features,
     create_lag_features,
@@ -79,7 +80,11 @@ def load_features(station):
     return create_temporal_features(data)
 
 
-data = load_features("A318")
+station_data = {station: load_features(station) for station in STATIONS}
+data = station_data["A318"]
+
+# Correlações e autocorrelação justificam features, então usam só o ano de treino
+data_train = data[data["Datetime"] < TEST_START]
 
 print(f"Colunas disponíveis: {list(data.columns)}")
 
@@ -99,9 +104,17 @@ print("=" * 60)
 print("ANÁLISE DE REDUNDÂNCIA: MAX vs MIN")
 print("=" * 60)
 
-for name, (col_max, col_min) in AMPLITUDE_PAIRS.items():
-    corr = data[col_max].corr(data[col_min])
-    print(f"  corr({col_max}, {col_min}) = {corr:.4f}")
+corr_max_min = pd.DataFrame(
+    {
+        station: {
+            name: df.loc[df["Datetime"] < TEST_START, col_max].corr(df[col_min])
+            for name, (col_max, col_min) in AMPLITUDE_PAIRS.items()
+        }
+        for station, df in station_data.items()
+    }
+).T
+print(corr_max_min.round(4).to_string())
+print(f"Mínimo por variável: {corr_max_min.min().round(4).to_dict()}")
 
 # %%
 # =====================================================
@@ -115,11 +128,11 @@ for target_label, target_col in TARGETS.items():
 
     corr_rows = []
     for name, (col_max, col_min) in AMPLITUDE_PAIRS.items():
-        amplitude = data[col_max] - data[col_min]
+        amplitude = data_train[col_max] - data_train[col_min]
 
-        corr_max = data[col_max].corr(data[target_col])
-        corr_min = data[col_min].corr(data[target_col])
-        corr_amp = amplitude.corr(data[target_col])
+        corr_max = data_train[col_max].corr(data_train[target_col])
+        corr_min = data_train[col_min].corr(data_train[target_col])
+        corr_amp = amplitude.corr(data_train[target_col])
 
         corr_rows.append({"variável": col_max, "corr_target": round(corr_max, 4)})
         corr_rows.append({"variável": col_min, "corr_target": round(corr_min, 4)})
@@ -191,10 +204,10 @@ for target_label, target_col in TARGETS.items():
 
     grad_rows = []
     for col_original, grad_name in GRADIENT_COLS.items():
-        gradient = data[col_original].diff()
+        gradient = data_train[col_original].diff()
 
-        corr_original = data[col_original].corr(data[target_col])
-        corr_gradient = gradient.corr(data[target_col])
+        corr_original = data_train[col_original].corr(data_train[target_col])
+        corr_gradient = gradient.corr(data_train[target_col])
 
         grad_rows.append({"variável": col_original, "corr_target": round(corr_original, 4)})
         grad_rows.append({"variável": grad_name, "corr_target": round(corr_gradient, 4)})
@@ -222,7 +235,7 @@ df_vento = pd.DataFrame({
 print("\n--- Estatísticas Descritivas ---")
 print(df_vento.describe().round(4).to_string())
 
-print(f"\n  Correlação entre vel e rajada: {data[vel_col].corr(data[raj_col]):.4f}")
+print(f"\n  Correlação entre vel e rajada: {data_train[vel_col].corr(data_train[raj_col]):.4f}")
 print(f"  Razão média rajada/vel: {data[raj_col].mean() / data[vel_col].mean():.2f}")
 
 fig_vento = make_subplots(
@@ -248,7 +261,7 @@ show(fig_vento, "dist_vel_vs_rajada")
 # 8: HEATMAP — CORRELAÇÃO DE TODAS AS FEATURES COM TARGET
 # =====================================================
 
-df_features = data.copy()
+df_features = data_train.copy()
 for name, (col_max, col_min) in AMPLITUDE_PAIRS.items():
     df_features[f"{name}_amplitude"] = df_features[col_max] - df_features[col_min]
 for col_original, grad_name in GRADIENT_COLS.items():
@@ -311,8 +324,7 @@ if os.path.exists(RESULTS_PATH):
     done = set(pd.read_csv(RESULTS_PATH)[KEYS].itertuples(index=False, name=None))
     print(f"{len(done)} resultados já salvos em {RESULTS_PATH}")
 
-for station in STATIONS:
-    df_station = load_features(station)
+for station, df_station in station_data.items():
     for target_label, target_col in TARGETS.items():
         other_target = TARGETS["raj" if target_label == "ws" else "ws"]
         full, configs = feature_sets(df_station.drop(columns=[other_target]), target_col)
@@ -363,7 +375,7 @@ print(f"{'='*60}")
 max_lag = 12
 autocorr_values = []
 for k in range(1, max_lag + 1):
-    ac = data[TARGET_COL].autocorr(lag=k)
+    ac = data_train[TARGET_COL].autocorr(lag=k)
     autocorr_values.append({"lag (h)": k, "autocorrelação": round(ac, 4)})
     print(f"  lag={k:2d}h: {ac:.4f}")
 
@@ -384,24 +396,18 @@ show(fig_ac, "autocorrelacao_target")
 # =====================================================
 # 11: ESCOLHA DA JANELA DE LAGS (VALIDAÇÃO)
 # =====================================================
-# Regra fixada antes de rodar: a menor janela cujo aumento médio do RMSE fique até
-# 1 ponto percentual acima do menor aumento médio.
-
-TOLERANCE = 1.0
-
 df_ws = df_val[df_val["Features"] == "derivadas"].pivot(
     index=["Alvo", "Horizonte", "Modelo", "Estacao"], columns="Janela", values="RMSE_val"
 )
 # Quanto cada janela fica acima da melhor, em %, dentro de cada combinação
 increase = df_ws.div(df_ws.min(axis=1), axis=0).sub(1).mul(100)
 mean_increase = increase.mean()
-chosen_window = mean_increase[mean_increase <= mean_increase.min() + TOLERANCE].index.min()
 
 print("\nAUMENTO MÉDIO DO RMSE EM RELAÇÃO À MELHOR JANELA (%)")
 for level in ["Alvo", "Horizonte", "Modelo", "Estacao"]:
     print(increase.groupby(level).mean().round(2).to_string(), "\n")
 print(f"Geral: {mean_increase.round(2).to_dict()} | {len(increase)} combinações")
-print(f"JANELA ESCOLHIDA: {chosen_window} lags")
+print(f"JANELA COM MENOR AUMENTO MÉDIO: {mean_increase.idxmin()} lags")
 
 # %%
 # =====================================================

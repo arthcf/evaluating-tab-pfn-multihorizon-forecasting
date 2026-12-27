@@ -116,16 +116,17 @@ python src/machine_learning/_feature_engineering.py
 ```
 
 Describes the Mossoró series: Max/Min redundancy, amplitude and gradient
-correlations, target autocorrelation. With `SAVE_ARTICLE = True`, it rewrites the
+correlations, target autocorrelation. The correlations use only the training year,
+and the Max/Min ones cover the ten stations. With `SAVE_ARTICLE = True`, it rewrites the
 published `fig_dist_speed_vs_gusts` in `results/figures/`.
 
 It then compares the lag windows {0, 1, 3, 6}, and the original against the derived
 features, before any tuning: ten stations, both targets, h = 1, 3, 6, 12 and the four
 benchmarks with the parameters in `models.json`. Only the training year is used, with
 the `TimeSeriesSplit` of steps 2 and 3, and all sets are scored on the same hours.
-The chosen window is the smallest one whose mean RMSE increase over the best window is
-within 1 percentage point of the lowest. It is only printed: `window_size` is set in
-steps 2 and 3. Outputs go to `results/feature_engineering/`:
+The script prints how much each window's RMSE exceeds the best one, on average and by
+target, horizon, model and station, and the window with the lowest mean increase.
+`window_size` itself is set in steps 2 and 3. Outputs go to `results/feature_engineering/`:
 
 - `val_features_comparison.csv`, 1,600 validation RMSEs, saved one by one, so an
   interrupted run resumes from there;
@@ -200,7 +201,7 @@ columns of the submitted version.
 | Lag window and derived features | compared on the Mossoró test period | compared on the validation folds of ten stations |
 | Tuning | Mossoró | per station, same grids |
 | Scaling | all features; in tuning, fit once before the folds | sine and cosine columns left as they are; fit inside each fold |
-| Hour of the day | sine | sine and cosine |
+| Hour of the day and day of the year | sine | sine and cosine |
 | Error inside the training year | in-sample | in-sample and validation with `TimeSeriesSplit` |
 | References | none | persistence and climatology |
 | TabPFN | version chosen by the server | TabPFN-3.5 (main), TabPFN-3 and TabPFN-4, named in the request |
@@ -238,16 +239,18 @@ not distributed in this repository.
 
 Feature engineering (`preprocesser.py::build_feature_pipeline`), in order:
 
-1. **Cyclic time encodings** — `hour_sin`, `hour_cos`, `day_sin`. The submitted
-   version left out `hour_cos`; without it, pairs of different hours share one value.
+1. **Cyclic time encodings** — `hour_sin`, `hour_cos`, `day_sin`, `day_cos`. The
+   submitted version left out the cosines; without them, different hours, and different
+   days, share one value.
    Wind direction is encoded with *both* sine and cosine (`wind_sin_10m`,
    `wind_cos_10m`).
 2. **Physically motivated features** — hourly amplitudes (Max − Min) for
    temperature, humidity, dew point and pressure, replacing the eight source
-   Max/Min columns, which correlate above 0.94; plus first differences of
+   Max/Min columns, which correlate above 0.92 in the training year of every station; plus first differences of
    instantaneous pressure and temperature (barometric and thermal tendencies).
-3. **Autoregressive lags** — the target at t−1, t−2, t−3. The window size was
-   selected by the ablation in Figure 5.
+3. **Autoregressive lags** — the target at t−1, t−2, t−3. The submitted window was
+   selected by the ablation in Figure 5; step 1 now compares the windows on the
+   validation folds.
 
 Solar radiation and precipitation are dropped for excessive missingness. All
 derived features use backward-looking operations only (`.diff()`, `.shift()`),

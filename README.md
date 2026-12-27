@@ -31,7 +31,7 @@ Python **3.12**. Exact versions used for the reported experiments:
 | catboost | 1.2.10 | | tabpfn-client | 0.11.6 (paper: 0.2.8) |
 
 These pins are load-bearing: the lag-window ablation behind Figure 5 reproduces
-bit-for-bit under this environment, and does not under earlier library versions.
+bit-for-bit at commit `8489202` under this environment, and does not under earlier library versions.
 
 TabPFN is accessed through the Prior Labs API rather than run locally, so
 `src/machine_learning/_train_article.py` needs an API key when called with
@@ -106,8 +106,9 @@ Steps 2 and 3 now run for any of ten INMET stations, with the changes listed in
 [Changes after the submitted version](#changes-after-the-submitted-version). The code
 that produced the published tables is commit `8489202`; its outputs in
 `model_configs/tuned/`, `results/metrics/` and `results/figures/` are kept unchanged.
-Steps 1 and 4 still belong to that version: step 1 compares feature sets on the
-Mossoró test period, so do not use it to choose features for the new runs.
+Step 4 still belongs to that version. Step 1 now includes the hour cosine, so its
+lag-window figure can differ slightly from the published one; it compares feature
+sets on the Mossoró test period, so do not use it to choose features for the new runs.
 
 ### 1. Feature justification — Figures 5 and 6
 

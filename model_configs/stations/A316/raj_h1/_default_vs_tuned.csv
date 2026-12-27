@@ -1,0 +1,5 @@
+Modelo,RMSE_default,std_default,RMSE_tunado,std_tunado,melhoria
+XGBoost,1.2885,0.1144,1.2711,0.1097,0.0173
+CatBoost,1.2748,0.0929,1.2629,0.0887,0.0118
+Ridge,1.291,0.0989,1.2818,0.0925,0.0092
+MLP-50,1.4898,0.3195,1.4365,0.1876,0.0533

@@ -5,7 +5,7 @@
 # =====================================================
 # Modelos: XGBoost, TabPFN, CatBoost, Ridge, MLP-50
 # Horizontes: h=1, 3, 6, 12
-# Hiperparâmetros: tunados em _hyperparams_tuning.py
+# Hiperparâmetros: tunados em _hyperparams_tuning.py, por estação, alvo e horizonte
 # Uso: python _train_article.py --station A309 --target raj --tabpfn TabPFN-3.5
 # Por padrão, roda só a validação, dentro do ano de treino.
 # O período de teste só é previsto com --final-test.
@@ -112,13 +112,18 @@ def show(fig, name):
         fig.write_html(os.path.join(PLOTS_DIR, f"{name}.html"))
 
 
-with open(os.path.join(PROJECT_ROOT, "model_configs", "stations", args.station, "models_tuned.json")) as f:
-    model_configs = json.load(f)
+# horizons = list(range(1, MAX_HORIZON + 1))  # [0, 1, 2, ..., MAX_HORIZON]
+horizons = [1, 3, 6, 12]  # Horizontes específicos para análise detalhada
 
-XGB_PARAMS = model_configs["XGBoost"]
-CATBOOST_PARAMS = model_configs["CatBoost"]
-RIDGE_PARAMS = model_configs["Ridge"]
-MLP_PARAMS = model_configs["MLP-50"]
+model_configs = {}  # model_configs[h][modelo] = parâmetros do tuning desse alvo e horizonte
+for h in horizons:
+    path = os.path.join(
+        PROJECT_ROOT, "model_configs", "stations", args.station, f"{args.target}_h{h}", "models_tuned.json"
+    )
+    if not os.path.exists(path):
+        sys.exit(f"Falta o tuning: _hyperparams_tuning.py --station {args.station} --target {args.target} --horizon {h}")
+    with open(path) as f:
+        model_configs[h] = json.load(f)
 
 # %%
 # =====================================================
@@ -176,13 +181,13 @@ else:
 # 2: FUNÇÕES AUXILIARES
 # =====================================================
 
-def get_models():
-    """Retorna dicionário de modelos frescos (nova instância a cada chamada)."""
+def get_models(h):
+    """Retorna dicionário de modelos frescos (nova instância a cada chamada), com os parâmetros do horizonte h."""
     return {
-        "XGBoost": xgb.XGBRegressor(**XGB_PARAMS),
-        "CatBoost": CatBoostRegressor(**CATBOOST_PARAMS),
-        "Ridge": Ridge(**RIDGE_PARAMS),
-        "MLP-50": MLPRegressor(**MLP_PARAMS),
+        "XGBoost": xgb.XGBRegressor(**model_configs[h]["XGBoost"]),
+        "CatBoost": CatBoostRegressor(**model_configs[h]["CatBoost"]),
+        "Ridge": Ridge(**model_configs[h]["Ridge"]),
+        "MLP-50": MLPRegressor(**model_configs[h]["MLP-50"]),
         **{name: TabPFNRegressor(model_path=TABPFN_MODELS[name]) for name in args.tabpfn},
     }
 
@@ -256,8 +261,6 @@ show(fig_mi, "mutual_information")
 # =====================================================
 # 4: VALIDAÇÃO NO ANO DE TREINO (TimeSeriesSplit)
 # =====================================================
-# horizons = list(range(1, MAX_HORIZON + 1))  # [0, 1, 2, ..., MAX_HORIZON]
-horizons = [1, 3, 6, 12]  # Horizontes específicos para análise detalhada
 
 if not args.final_test:
     val_predictions, val_rows = [], []
@@ -281,7 +284,7 @@ if not args.final_test:
                     "Persistencia": X_train[TARGET_COL].iloc[val_idx],
                 }
             )
-            for name, model in get_models().items():
+            for name, model in get_models(h).items():
                 fold[name] = fit_predict(
                     name, model, X_fit_scaled, y_train.iloc[fit_idx].values, X_val_scaled
                 )[0]
@@ -289,7 +292,7 @@ if not args.final_test:
 
         df_h = pd.concat(folds)
         val_predictions.append(df_h)
-        for name in ["Persistencia", *get_models()]:
+        for name in ["Persistencia", *get_models(h)]:
             m_val = compute_metrics(df_h["Real"], df_h[name])
             val_rows.append(
                 {
@@ -351,7 +354,7 @@ for h in horizons:
     horizon_results = {}
 
     # 4. Treinar modelos
-    models = get_models()
+    models = get_models(h)
     for name, model in models.items():
         print(f"\n  Treinando {name}...")
         y_pred_train, y_pred_test = fit_predict(

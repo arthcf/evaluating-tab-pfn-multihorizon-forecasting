@@ -68,9 +68,9 @@ def create_derived_features(df):
 
     Builds four hourly amplitudes (Max - Min) for temperature, humidity, dew
     point and pressure — a proxy for atmospheric stability — and drops the eight
-    source Max/Min columns, which correlate above 0.94 with each other. Then
-    adds first differences (X_t - X_{t-1}) of instantaneous pressure and
-    temperature, i.e. the barometric and thermal tendencies.
+    source Max/Min columns, which correlate above 0.92 in the training year of
+    every station. Then adds first differences (X_t - X_{t-1}) of instantaneous
+    pressure and temperature, i.e. the barometric and thermal tendencies.
 
     Both operations are backward-looking, so they can safely run on the full
     series before the chronological split.

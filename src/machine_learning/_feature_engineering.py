@@ -12,32 +12,38 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import xgboost as xgb
+from catboost import CatBoostRegressor
 from plotly.subplots import make_subplots
-from sklearn.metrics import mean_squared_error
-from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import Ridge
+from sklearn.model_selection import TimeSeriesSplit, cross_val_score
+from sklearn.neural_network import MLPRegressor
+from sklearn.pipeline import Pipeline
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 for _ in range(2):
     PROJECT_ROOT = os.path.dirname(PROJECT_ROOT)
 
 sys.path.append(os.path.join(PROJECT_ROOT, "src"))
-from extract._load_article_data import load_station_data
+from extract._load_article_data import STATIONS, load_station_data
 from machine_learning.preprocesser import (
+    TEST_START,
+    FeatureScaler,
+    create_derived_features,
+    create_lag_features,
     create_temporal_features,
     prepare_data_for_horizon,
-    temporal_split,
+    split_by_date,
 )
 
 import json
 
 with open(os.path.join(PROJECT_ROOT, "model_configs", "models.json")) as f:
-    XGB_PARAMS = json.load(f)["xgboost"]
+    DEFAULT_PARAMS = json.load(f)
 
 TARGETS = {
     "ws": "Vel. Vento (m/s)",
     "raj": "Raj. Vento (m/s)",
 }
-TRAIN_RATIO = 0.5
 SAVE_HTML = False
 PLOTS_DIR = os.path.join(PROJECT_ROOT, "plots", "feature_engineering")
 
@@ -59,19 +65,26 @@ def show(fig, name):
 # 1: CARGA DOS DADOS
 # =====================================================
 
-df_mossoro = load_station_data("A318")
+def load_features(station):
+    data = load_station_data(station)
 
-wind_dir_rad = np.deg2rad(df_mossoro["Dir. Vento (m/s)"])
-df_mossoro["wind_sin_10m"] = np.sin(wind_dir_rad)
-df_mossoro["wind_cos_10m"] = np.cos(wind_dir_rad)
+    wind_dir_rad = np.deg2rad(data["Dir. Vento (m/s)"])
+    data["wind_sin_10m"] = np.sin(wind_dir_rad)
+    data["wind_cos_10m"] = np.cos(wind_dir_rad)
 
-data = df_mossoro.copy()
-drop_columns = ["Dir. Vento (m/s)", "Chuva (mm)", "Radiacao (KJ/m²)"]
-data = data.drop(columns=drop_columns)
-data["Datetime"] = pd.to_datetime(data["Datetime"])
-data = data.sort_values("Datetime").reset_index(drop=True)
+    drop_columns = ["Dir. Vento (m/s)", "Chuva (mm)", "Radiacao (KJ/m²)"]
+    data = data.drop(columns=drop_columns)
+    data["Datetime"] = pd.to_datetime(data["Datetime"])
+    data = data.sort_values("Datetime").reset_index(drop=True)
 
-data = create_temporal_features(data)
+    return create_temporal_features(data)
+
+
+station_data = {station: load_features(station) for station in STATIONS}
+data = station_data["A318"]
+
+# Correlações e autocorrelação justificam features, então usam só o ano de treino
+data_train = data[data["Datetime"] < TEST_START]
 
 print(f"Colunas disponíveis: {list(data.columns)}")
 
@@ -91,9 +104,17 @@ print("=" * 60)
 print("ANÁLISE DE REDUNDÂNCIA: MAX vs MIN")
 print("=" * 60)
 
-for name, (col_max, col_min) in AMPLITUDE_PAIRS.items():
-    corr = data[col_max].corr(data[col_min])
-    print(f"  corr({col_max}, {col_min}) = {corr:.4f}")
+corr_max_min = pd.DataFrame(
+    {
+        station: {
+            name: df.loc[df["Datetime"] < TEST_START, col_max].corr(df[col_min])
+            for name, (col_max, col_min) in AMPLITUDE_PAIRS.items()
+        }
+        for station, df in station_data.items()
+    }
+).T
+print(corr_max_min.round(4).to_string())
+print(f"Mínimo por variável: {corr_max_min.min().round(4).to_dict()}")
 
 # %%
 # =====================================================
@@ -107,11 +128,11 @@ for target_label, target_col in TARGETS.items():
 
     corr_rows = []
     for name, (col_max, col_min) in AMPLITUDE_PAIRS.items():
-        amplitude = data[col_max] - data[col_min]
+        amplitude = data_train[col_max] - data_train[col_min]
 
-        corr_max = data[col_max].corr(data[target_col])
-        corr_min = data[col_min].corr(data[target_col])
-        corr_amp = amplitude.corr(data[target_col])
+        corr_max = data_train[col_max].corr(data_train[target_col])
+        corr_min = data_train[col_min].corr(data_train[target_col])
+        corr_amp = amplitude.corr(data_train[target_col])
 
         corr_rows.append({"variável": col_max, "corr_target": round(corr_max, 4)})
         corr_rows.append({"variável": col_min, "corr_target": round(corr_min, 4)})
@@ -183,10 +204,10 @@ for target_label, target_col in TARGETS.items():
 
     grad_rows = []
     for col_original, grad_name in GRADIENT_COLS.items():
-        gradient = data[col_original].diff()
+        gradient = data_train[col_original].diff()
 
-        corr_original = data[col_original].corr(data[target_col])
-        corr_gradient = gradient.corr(data[target_col])
+        corr_original = data_train[col_original].corr(data_train[target_col])
+        corr_gradient = gradient.corr(data_train[target_col])
 
         grad_rows.append({"variável": col_original, "corr_target": round(corr_original, 4)})
         grad_rows.append({"variável": grad_name, "corr_target": round(corr_gradient, 4)})
@@ -214,7 +235,7 @@ df_vento = pd.DataFrame({
 print("\n--- Estatísticas Descritivas ---")
 print(df_vento.describe().round(4).to_string())
 
-print(f"\n  Correlação entre vel e rajada: {data[vel_col].corr(data[raj_col]):.4f}")
+print(f"\n  Correlação entre vel e rajada: {data_train[vel_col].corr(data_train[raj_col]):.4f}")
 print(f"  Razão média rajada/vel: {data[raj_col].mean() / data[vel_col].mean():.2f}")
 
 fig_vento = make_subplots(
@@ -240,7 +261,7 @@ show(fig_vento, "dist_vel_vs_rajada")
 # 8: HEATMAP — CORRELAÇÃO DE TODAS AS FEATURES COM TARGET
 # =====================================================
 
-df_features = data.copy()
+df_features = data_train.copy()
 for name, (col_max, col_min) in AMPLITUDE_PAIRS.items():
     df_features[f"{name}_amplitude"] = df_features[col_max] - df_features[col_min]
 for col_original, grad_name in GRADIENT_COLS.items():
@@ -263,55 +284,89 @@ show(fig_heat, "heatmap_correlacao")
 
 # %%
 # =====================================================
-# 9: COMPARAÇÃO: FEATURES ORIGINAIS vs DERIVADAS — XGBOOST BASELINE
+# 9: VALIDAÇÃO DAS FEATURES — 10 ESTAÇÕES, 4 BASELINES, SÓ O ANO DE TREINO
 # =====================================================
+# Mede as janelas de lags e as features originais (Max/Min, sem lags) contra as
+# derivadas (amplitude+gradiente), com os parâmetros de models.json, antes do tuning.
 
-print(f"\n{'='*60}")
-print("COMPARAÇÃO: FEATURES ORIGINAIS vs DERIVADAS: XGBoost default — h=1")
-print(f"{'='*60}")
+HORIZONS = [1, 3, 6, 12]
+WINDOW_SIZES = [0, 1, 3, 6]
+CV_SPLITS = 3  # mesma validação do tuning e do treino
+FORCE_RERUN = False  # True para ignorar resultados existentes
 
-from machine_learning.preprocesser import create_derived_features
+RESULTS_DIR = os.path.join(PROJECT_ROOT, "results", "feature_engineering")
+RESULTS_PATH = os.path.join(RESULTS_DIR, "val_features_comparison.csv")
+os.makedirs(RESULTS_DIR, exist_ok=True)
 
-HORIZON = 1
-TARGET_COL = TARGETS["ws"]
+MODELS = {
+    "XGBoost": xgb.XGBRegressor(**DEFAULT_PARAMS["xgboost"]),
+    "CatBoost": CatBoostRegressor(**DEFAULT_PARAMS["catboost"]),
+    "Ridge": Ridge(**DEFAULT_PARAMS["ridge"]),
+    "MLP-50": MLPRegressor(**DEFAULT_PARAMS["mlp_50"]),
+}
+KEYS = ["Estacao", "Alvo", "Horizonte", "Features", "Janela", "Modelo"]
 
-def run_xgboost(df, label):
-    X, y, dt, feat_cols = prepare_data_for_horizon(df, TARGET_COL, HORIZON)
-    X_train, X_test, y_train, y_test, _, _ = temporal_split(X, y, dt, TRAIN_RATIO)
 
-    scaler = StandardScaler()
-    X_train_s = scaler.fit_transform(X_train)
-    X_test_s = scaler.transform(X_test)
+def feature_sets(df, target_col):
+    """Uma tabela com todas as colunas, para que as configurações usem as mesmas horas."""
+    lags = [f"{target_col}_lag{k}" for k in range(1, max(WINDOW_SIZES) + 1)]
+    full = create_lag_features(create_derived_features(df), len(lags), [target_col])
+    derived = [c for c in full.columns if c not in ["Datetime", *lags]]
+    configs = {("derivadas", ws): derived + lags[:ws] for ws in WINDOW_SIZES}
+    configs["originais", 0] = [c for c in df.columns if c != "Datetime"]
+    return full.join(df[df.columns.difference(full.columns)]), configs
 
-    model = xgb.XGBRegressor(**XGB_PARAMS)
-    model.fit(X_train_s, y_train.values)
 
-    y_pred = model.predict(X_test_s)
-    rmse = np.sqrt(mean_squared_error(y_test, y_pred))
-    print(f"  {label}: RMSE = {rmse:.4f} | Features: {len(feat_cols)}")
-    return rmse
+if FORCE_RERUN and os.path.exists(RESULTS_PATH):
+    os.remove(RESULTS_PATH)
+done = set()
+if os.path.exists(RESULTS_PATH):
+    done = set(pd.read_csv(RESULTS_PATH)[KEYS].itertuples(index=False, name=None))
+    print(f"{len(done)} resultados já salvos em {RESULTS_PATH}")
 
-# Cenário 1: só variáveis originais (sem amplitude, sem gradiente)
-df_original = data.drop(columns=[TARGETS["raj"]]).copy()
-df_original = df_original.dropna()
-rmse_original = run_xgboost(df_original, "Originais (Max+Min separados)")
+for station, df_station in station_data.items():
+    for target_label, target_col in TARGETS.items():
+        other_target = TARGETS["raj" if target_label == "ws" else "ws"]
+        full, configs = feature_sets(df_station.drop(columns=[other_target]), target_col)
+        for h in HORIZONS:
+            X, y, dt, _ = prepare_data_for_horizon(full, target_col, h)
+            X_train, _, y_train, _, _, _ = split_by_date(X, y, dt, h)  # descarta o teste
+            for (features, ws), cols in configs.items():
+                for name, model in MODELS.items():
+                    key = (station, target_label, h, features, ws, name)
+                    if key in done:
+                        continue
+                    scores = cross_val_score(
+                        Pipeline([("scaler", FeatureScaler()), ("model", model)]),
+                        X_train[cols],
+                        y_train.values,
+                        cv=TimeSeriesSplit(n_splits=CV_SPLITS, gap=h),
+                        scoring="neg_root_mean_squared_error",
+                        error_score="raise",
+                    )
+                    # Salva a cada resultado: se cair, a próxima rodada continua daqui
+                    row = pd.DataFrame([[*key, -scores.mean()]], columns=[*KEYS, "RMSE_val"])
+                    row.to_csv(RESULTS_PATH, mode="a", header=not os.path.exists(RESULTS_PATH), index=False)
+            print(f"  {station} | {target_label} | h={h}: ok")
 
-# Cenário 2: com amplitude + gradiente (substituindo Max/Min)
-df_derived = data.drop(columns=[TARGETS["raj"]]).copy()
-df_derived = create_derived_features(df_derived)
-df_derived = df_derived.dropna()
-rmse_derived = run_xgboost(df_derived, "Derivadas (amplitude+gradiente)")
+df_val = pd.read_csv(RESULTS_PATH)
+print(f"\nResultados: {len(df_val)} em {RESULTS_PATH}")
 
-print(f"\n  Diferença: {rmse_original - rmse_derived:+.4f} m/s")
-if rmse_derived <= rmse_original:
-    print("  → Features derivadas mantêm ou melhoram o desempenho com menos colunas")
-else:
-    print("  → Features originais tiveram desempenho levemente melhor")
+# Diferença das derivadas em relação às originais, as duas sem lags
+df_feat = df_val[df_val["Janela"] == 0].pivot(
+    index=["Estacao", "Alvo", "Horizonte", "Modelo"], columns="Features", values="RMSE_val"
+)
+diff_pct = (df_feat["derivadas"] / df_feat["originais"] - 1) * 100
+print("\nDERIVADAS vs ORIGINAIS: diferença média do RMSE em % (negativo = derivadas melhores)")
+print(diff_pct.unstack("Modelo").groupby(["Alvo", "Horizonte"]).mean().round(2).to_string())
+print(f"Média geral: {diff_pct.mean():+.2f}% | Derivadas melhores em {(diff_pct < 0).sum()} de {len(diff_pct)}")
 
 # %%
 # =====================================================
 # 10: AUTOCORRELAÇÃO DO TARGET
 # =====================================================
+
+TARGET_COL = TARGETS["ws"]
 
 print(f"\n{'='*60}")
 print(f"AUTOCORRELAÇÃO: {TARGET_COL}")
@@ -320,7 +375,7 @@ print(f"{'='*60}")
 max_lag = 12
 autocorr_values = []
 for k in range(1, max_lag + 1):
-    ac = data[TARGET_COL].autocorr(lag=k)
+    ac = data_train[TARGET_COL].autocorr(lag=k)
     autocorr_values.append({"lag (h)": k, "autocorrelação": round(ac, 4)})
     print(f"  lag={k:2d}h: {ac:.4f}")
 
@@ -339,112 +394,43 @@ show(fig_ac, "autocorrelacao_target")
 
 # %%
 # =====================================================
-# 11: COMPARAÇÃO DE WINDOW SIZE — XGBOOST BASELINE (h=1)
+# 11: ESCOLHA DA JANELA DE LAGS (VALIDAÇÃO)
 # =====================================================
-
-from machine_learning.preprocesser import create_lag_features
-
-print(f"\n{'='*60}")
-print(f"COMPARAÇÃO DE WINDOW SIZE: XGBoost default — h={HORIZON}")
-print(f"{'='*60}")
-
-WINDOW_SIZES = [0, 1, 3, 6]
-
-ws_results = []
-for ws in WINDOW_SIZES:
-    df_ws = data.drop(columns=[TARGETS["raj"]]).copy()
-    df_ws = create_derived_features(df_ws)
-    if ws > 0:
-        df_ws = create_lag_features(df_ws, window_size=ws, lag_cols=[TARGET_COL])
-    df_ws = df_ws.dropna()
-
-    rmse = run_xgboost(df_ws, f"window_size={ws}")
-    ws_results.append({"window_size": ws, "RMSE": round(rmse, 4)})
-
-df_ws_results = pd.DataFrame(ws_results)
-print(f"\n{df_ws_results.to_string(index=False)}")
-
-fig_ws = px.line(
-    df_ws_results,
-    x="window_size",
-    y="RMSE",
-    markers=True,
-    text="RMSE",
-    title=f"RMSE por Window Size — XGBoost baseline (h={HORIZON})",
-    labels={"window_size": "Window Size (lags)", "RMSE": "RMSE (m/s)"},
+df_ws = df_val[df_val["Features"] == "derivadas"].pivot(
+    index=["Alvo", "Horizonte", "Modelo", "Estacao"], columns="Janela", values="RMSE_val"
 )
-fig_ws.update_traces(texttemplate="%{text:.4f}", textposition="top center")
-fig_ws.update_layout(height=400)
-show(fig_ws, "rmse_por_window_size")
+# Quanto cada janela fica acima da melhor, em %, dentro de cada combinação
+increase = df_ws.div(df_ws.min(axis=1), axis=0).sub(1).mul(100)
+mean_increase = increase.mean()
+
+print("\nAUMENTO MÉDIO DO RMSE EM RELAÇÃO À MELHOR JANELA (%)")
+for level in ["Alvo", "Horizonte", "Modelo", "Estacao"]:
+    print(increase.groupby(level).mean().round(2).to_string(), "\n")
+print(f"Geral: {mean_increase.round(2).to_dict()} | {len(increase)} combinações")
+print(f"JANELA COM MENOR AUMENTO MÉDIO: {mean_increase.idxmin()} lags")
 
 # %%
 # =====================================================
-# 12: WINDOW SIZE — SUBPLOT MATPLOTLIB (WIND SPEED + WIND GUSTS)
+# 12: WINDOW SIZE — FIGURA (WIND SPEED + WIND GUSTS)
 # =====================================================
 
 import matplotlib.pyplot as plt
 
-WINDOW_SIZES_PLOT = [0, 1, 3, 6]
+fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=True)
+for ax, target_label, title in zip(axes, TARGETS, ["Wind Speed", "Wind Gusts"]):
+    for h, line in increase.loc[target_label].groupby("Horizonte").mean().iterrows():
+        ax.plot(line.index, line.values, marker="o", linewidth=2, label=f"h = {h}")
+    ax.set_xlabel("Window Size (lags)", fontsize=12)
+    ax.set_ylabel("Mean RMSE increase over the best window (%)", fontsize=12)
+    ax.set_title(title, fontsize=14)
+    ax.set_xticks(WINDOW_SIZES)
+    ax.grid(True, alpha=0.3)
+axes[0].legend()
 
-def run_xgboost_for_target(df_base, target_col, other_target_col, horizon, window_sizes):
-    results = []
-    for ws in window_sizes:
-        df_ws = df_base.drop(columns=[other_target_col]).copy()
-        df_ws = create_derived_features(df_ws)
-        if ws > 0:
-            df_ws = create_lag_features(df_ws, window_size=ws, lag_cols=[target_col])
-        df_ws = df_ws.dropna()
-
-        X, y, dt, feat_cols = prepare_data_for_horizon(df_ws, target_col, horizon)
-        X_train, X_test, y_train, y_test, _, _ = temporal_split(X, y, dt, TRAIN_RATIO)
-
-        scaler = StandardScaler()
-        X_train_s = scaler.fit_transform(X_train)
-        X_test_s = scaler.transform(X_test)
-
-        model = xgb.XGBRegressor(**XGB_PARAMS)
-        model.fit(X_train_s, y_train.values)
-
-        y_pred = model.predict(X_test_s)
-        rmse = np.sqrt(mean_squared_error(y_test, y_pred))
-        results.append({"window_size": ws, "RMSE": round(rmse, 4)})
-        print(f"  {target_col} | ws={ws}: RMSE = {rmse:.4f}")
-    return pd.DataFrame(results)
-
-df_ws_speed = run_xgboost_for_target(
-    data, TARGETS["ws"], TARGETS["raj"], HORIZON, WINDOW_SIZES_PLOT
-)
-df_ws_gusts = run_xgboost_for_target(
-    data, TARGETS["raj"], TARGETS["ws"], HORIZON, WINDOW_SIZES_PLOT
-)
-
-fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
-
-ax1.plot(df_ws_speed["window_size"], df_ws_speed["RMSE"], marker="o", color="#1f77b4", linewidth=2)
-for _, row in df_ws_speed.iterrows():
-    ax1.annotate(f"{row['RMSE']:.4f}", (row["window_size"], row["RMSE"]),
-                 textcoords="offset points", xytext=(0, 10), ha="center", fontsize=10)
-ax1.set_xlabel("Window Size (lags)", fontsize=12)
-ax1.set_ylabel("RMSE (m/s)", fontsize=12)
-ax1.set_title("Wind Speed", fontsize=14)
-ax1.set_xticks(WINDOW_SIZES_PLOT)
-ax1.grid(True, alpha=0.3)
-
-ax2.plot(df_ws_gusts["window_size"], df_ws_gusts["RMSE"], marker="o", color="#ff7f0e", linewidth=2)
-for _, row in df_ws_gusts.iterrows():
-    ax2.annotate(f"{row['RMSE']:.4f}", (row["window_size"], row["RMSE"]),
-                 textcoords="offset points", xytext=(0, 10), ha="center", fontsize=10)
-ax2.set_xlabel("Window Size (lags)", fontsize=12)
-ax2.set_ylabel("RMSE (m/s)", fontsize=12)
-ax2.set_title("Wind Gusts", fontsize=14)
-ax2.set_xticks(WINDOW_SIZES_PLOT)
-ax2.grid(True, alpha=0.3)
-
-fig.suptitle("RMSE Variation by Window Lag Size — XGBoost (h=1)", fontsize=15, y=1.02)
+fig.suptitle("Validation RMSE by Window Lag Size — 10 stations, 4 models", fontsize=15, y=1.02)
 fig.tight_layout()
-if SAVE_ARTICLE:
-    fig.savefig(os.path.join(ARTICLE_DIR, "fig_rmse_window_size.pdf"), dpi=300, bbox_inches="tight")
-    fig.savefig(os.path.join(ARTICLE_DIR, "fig_rmse_window_size.png"), dpi=300, bbox_inches="tight")
+fig.savefig(os.path.join(RESULTS_DIR, "fig_rmse_window_size_validation.pdf"), dpi=300, bbox_inches="tight")
+fig.savefig(os.path.join(RESULTS_DIR, "fig_rmse_window_size_validation.png"), dpi=300, bbox_inches="tight")
 plt.show()
 
 # %%

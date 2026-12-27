@@ -34,9 +34,10 @@ def show(fig, name, save_html=False, plots_dir="plots"):
 def create_temporal_features(data):
     """Add cyclic time-of-day and time-of-year encodings.
 
-    Only the sine component is kept for both encodings: as reported in the
-    Methods, the cosine counterparts were dropped as redundant. Wind direction
-    is encoded separately (sine *and* cosine) in the training scripts.
+    Both cycles use the sine and cosine pair, because the sine alone gives the
+    same value to different hours (00 and 12 UTC) and to different days (mid
+    February and mid May). Wind direction is encoded separately, also with both,
+    in the training scripts.
 
     Must run before :func:`create_derived_features` and the lag step, since it
     needs the raw ``Datetime`` column.
@@ -45,7 +46,8 @@ def create_temporal_features(data):
         data: DataFrame with a datetime64 ``Datetime`` column.
 
     Returns:
-        pd.DataFrame: copy with ``hour_sin`` and ``day_sin`` appended.
+        pd.DataFrame: copy with ``hour_sin``, ``hour_cos``, ``day_sin`` and
+        ``day_cos`` appended.
     """
     df = data.copy()
 
@@ -53,10 +55,10 @@ def create_temporal_features(data):
 
     # Features temporais cíclicas
     df["hour_sin"] = np.sin(2 * np.pi * df["Datetime"].dt.hour / 24)
-    # df["hour_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.hour / 24)
+    df["hour_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.hour / 24)
 
     df["day_sin"] = np.sin(2 *np.pi * df["Datetime"].dt.dayofyear / 365)
-    # df["day_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.dayofyear / 365)
+    df["day_cos"] = np.cos(2 * np.pi * df["Datetime"].dt.dayofyear / 365)
 
     print(f"Features criadas: {len(df.columns)} colunas totais")
     return df
@@ -66,9 +68,9 @@ def create_derived_features(df):
 
     Builds four hourly amplitudes (Max - Min) for temperature, humidity, dew
     point and pressure — a proxy for atmospheric stability — and drops the eight
-    source Max/Min columns, which correlate above 0.94 with each other. Then
-    adds first differences (X_t - X_{t-1}) of instantaneous pressure and
-    temperature, i.e. the barometric and thermal tendencies.
+    source Max/Min columns, which correlate above 0.92 in the training year of
+    every station. Then adds first differences (X_t - X_{t-1}) of instantaneous
+    pressure and temperature, i.e. the barometric and thermal tendencies.
 
     Both operations are backward-looking, so they can safely run on the full
     series before the chronological split.
@@ -109,14 +111,15 @@ def create_derived_features(df):
 def create_lag_features(df, window_size=1, lag_cols=None):
     """Add autoregressive lags t-1 ... t-window_size.
 
-    The paper lags only the target column, with ``window_size=3``; that value
-    was selected by the ablation over {0, 1, 3, 6} shown in Figure 5.
+    Only the target column is lagged, with ``window_size=6``: the window with the
+    lowest mean increase in validation RMSE over {0, 1, 3, 6}, on ten stations.
+    The submitted version used 3.
 
     Args:
         df: engineered DataFrame.
         window_size: number of lags. 0 disables the step.
         lag_cols: columns to lag. Defaults to every column except ``Datetime``,
-            ``hour_sin`` and ``day_sin``.
+            ``hour_sin``, ``hour_cos``, ``day_sin`` and ``day_cos``.
 
     Returns:
         pd.DataFrame: copy with ``<col>_lag<k>`` columns appended. Leading rows
@@ -124,7 +127,7 @@ def create_lag_features(df, window_size=1, lag_cols=None):
     """
     data = df.copy()
     if lag_cols is None:
-        excluded = ["Datetime", "hour_sin", "day_sin"]
+        excluded = ["Datetime", "hour_sin", "hour_cos", "day_sin", "day_cos"]
         lag_cols = [c for c in data.columns if c not in excluded]
     if window_size > 0:
         for lag in range(1, window_size + 1):
@@ -135,9 +138,6 @@ def create_lag_features(df, window_size=1, lag_cols=None):
 
 def build_feature_pipeline(df, window_size, lag_cols=None):
     """Run the full feature-engineering pipeline.
-
-    The hour cosine is added here, not in :func:`create_temporal_features`, which
-    ``_feature_engineering.py`` also uses to reproduce Figure 5 of the paper.
 
     Order matters: cyclic time encodings -> amplitudes and gradients -> lags.
     The lag step must come last so that the derived columns can themselves be
@@ -156,8 +156,6 @@ def build_feature_pipeline(df, window_size, lag_cols=None):
 
     # 1. Features temporais (precisam do Datetime)
     data = create_temporal_features(data)
-    data["hour_cos"] = np.cos(2 * np.pi * data["Datetime"].dt.hour / 24)
-    # data["day_cos"] = np.cos(2 * np.pi * data["Datetime"].dt.dayofyear / 365)
 
     # 2. Features derivadas (amplitudes e gradientes)
     data = create_derived_features(data)
@@ -237,33 +235,6 @@ def prepare_data_for_horizon(data, target_col, horizon):
         datetimes = df_clean["Datetime"].copy()
 
     return X, y, datetimes, feature_cols
-
-def temporal_split(X, y, datetimes, train_ratio):
-    """Split chronologically, without shuffling.
-
-    The paper uses ``train_ratio=0.5``: the first year (Aug/2023 - Aug/2024) is
-    the training partition and the second (Aug/2024 - Aug/2025) is the test
-    partition. Order is preserved so no future information reaches the training
-    set.
-
-    Args:
-        X: feature matrix.
-        y: target vector.
-        datetimes: timestamps aligned with X and y.
-        train_ratio: fraction of the series assigned to training.
-
-    Returns:
-        tuple: ``(X_train, X_test, y_train, y_test, dt_train, dt_test)``.
-    """
-    n = len(X)
-    split_idx = int(n * train_ratio)
-
-    X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
-    y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
-    dt_train, dt_test = datetimes.iloc[:split_idx], datetimes.iloc[split_idx:]
-
-    return X_train, X_test, y_train, y_test, dt_train, dt_test
-
 
 def split_by_date(X, y, datetimes, horizon):
     """Split at ``TEST_START``, the same date for every station.

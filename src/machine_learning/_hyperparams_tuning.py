@@ -137,7 +137,7 @@ data = data.drop(columns=drop_columns)
 data["Datetime"] = pd.to_datetime(data["Datetime"])
 data = data.sort_values("Datetime").reset_index(drop=True)
 
-data = build_feature_pipeline(data, window_size=3, lag_cols=[TARGET_COL])
+data = build_feature_pipeline(data, window_size=6, lag_cols=[TARGET_COL])
 
 print(f"Amostras: {len(data)} | Período: {data['Datetime'].min()} → {data['Datetime'].max()}")
 print(f"Features: {[c for c in data.columns if c != 'Datetime']}\n")

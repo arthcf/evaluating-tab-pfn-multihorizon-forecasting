@@ -35,7 +35,7 @@ def load(station):
 
 def split(df, horizon):
     with contextlib.redirect_stdout(io.StringIO()):
-        data = build_feature_pipeline(df, window_size=3, lag_cols=[TARGET_COL])
+        data = build_feature_pipeline(df, window_size=6, lag_cols=[TARGET_COL])
     X, y, dt, _ = prepare_data_for_horizon(data, TARGET_COL, horizon)
     return split_by_date(X, y, dt, horizon)
 
@@ -50,7 +50,7 @@ class Protocol(unittest.TestCase):
                 X_train, X_test, y_train, y_test, dt_train, dt_test = split(df, h)
                 for X, y, dt in [(X_train, y_train, dt_train), (X_test, y_test, dt_test)]:
                     np.testing.assert_array_equal(y, observed.loc[dt + pd.Timedelta(hours=h)])
-                    np.testing.assert_array_equal(X[f"{TARGET_COL}_lag3"], observed.loc[dt - pd.Timedelta(hours=3)])
+                    np.testing.assert_array_equal(X[f"{TARGET_COL}_lag6"], observed.loc[dt - pd.Timedelta(hours=6)])
 
     def test_training_and_validation_only_use_the_past(self):
         df = load("A898")  # falhas espalhadas pelos dois anos

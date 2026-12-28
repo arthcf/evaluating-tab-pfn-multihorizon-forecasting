@@ -1,0 +1,157 @@
+{
+  "model": "XGBoost",
+  "best_params": {
+    "colsample_bytree": 1.0,
+    "learning_rate": 0.01,
+    "max_depth": 4,
+    "min_child_weight": 5,
+    "n_estimators": 300,
+    "subsample": 0.8
+  },
+  "summary": {
+    "model": "XGBoost",
+    "best_rmse_cv": 0.7007,
+    "std_rmse_cv": 0.0584,
+    "n_candidates": 216,
+    "cv_folds": 3,
+    "elapsed_seconds": 41.8
+  },
+  "top5_candidates": [
+    {
+      "rank_test_score": 1,
+      "mean_test_score": -0.7007206647347884,
+      "std_test_score": 0.05837852590955291,
+      "mean_train_score": -0.5489745168826067,
+      "std_train_score": 0.03693498062161799,
+      "params": {
+        "colsample_bytree": 1.0,
+        "learning_rate": 0.01,
+        "max_depth": 4,
+        "min_child_weight": 5,
+        "n_estimators": 300,
+        "subsample": 0.8
+      }
+    },
+    {
+      "rank_test_score": 2,
+      "mean_test_score": -0.701824384133387,
+      "std_test_score": 0.06862779394316354,
+      "mean_train_score": -0.523347916255358,
+      "std_train_score": 0.042645998552989346,
+      "params": {
+        "colsample_bytree": 0.8,
+        "learning_rate": 0.01,
+        "max_depth": 4,
+        "min_child_weight": 1,
+        "n_estimators": 500,
+        "subsample": 1.0
+      }
+    },
+    {
+      "rank_test_score": 3,
+      "mean_test_score": -0.7022857506693877,
+      "std_test_score": 0.061375254413549525,
+      "mean_train_score": -0.5519749281052072,
+      "std_train_score": 0.036217500892112335,
+      "params": {
+        "colsample_bytree": 1.0,
+        "learning_rate": 0.01,
+        "max_depth": 4,
+        "min_child_weight": 1,
+        "n_estimators": 300,
+        "subsample": 1.0
+      }
+    },
+    {
+      "rank_test_score": 4,
+      "mean_test_score": -0.7023036013339129,
+      "std_test_score": 0.07782818318501504,
+      "mean_train_score": -0.4659386934924832,
+      "std_train_score": 0.04874905675243515,
+      "params": {
+        "colsample_bytree": 1.0,
+        "learning_rate": 0.01,
+        "max_depth": 6,
+        "min_child_weight": 5,
+        "n_estimators": 300,
+        "subsample": 0.8
+      }
+    },
+    {
+      "rank_test_score": 5,
+      "mean_test_score": -0.7024678723364636,
+      "std_test_score": 0.05856677271703979,
+      "mean_train_score": -0.5483061914430164,
+      "std_train_score": 0.037199431883985265,
+      "params": {
+        "colsample_bytree": 1.0,
+        "learning_rate": 0.01,
+        "max_depth": 4,
+        "min_child_weight": 1,
+        "n_estimators": 300,
+        "subsample": 0.8
+      }
+    }
+  ],
+  "config": {
+    "horizon": 6,
+    "scoring": "neg_root_mean_squared_error",
+    "train_end": "2024-08-15 17:00:00",
+    "train_samples": 8735,
+    "n_features": 23,
+    "feature_cols": [
+      "Temp. Ins. (C)",
+      "Umi. Ins. (%)",
+      "Pto Orvalho Ins. (C)",
+      "Pressao Ins. (hPa)",
+      "Vel. Vento (m/s)",
+      "wind_sin_10m",
+      "wind_cos_10m",
+      "hour_sin",
+      "hour_cos",
+      "day_sin",
+      "day_cos",
+      "temp_amplitude",
+      "umi_amplitude",
+      "orvalho_amplitude",
+      "pressao_amplitude",
+      "pressao_gradient",
+      "temp_gradient",
+      "Vel. Vento (m/s)_lag1",
+      "Vel. Vento (m/s)_lag2",
+      "Vel. Vento (m/s)_lag3",
+      "Vel. Vento (m/s)_lag4",
+      "Vel. Vento (m/s)_lag5",
+      "Vel. Vento (m/s)_lag6"
+    ],
+    "grid_searched": {
+      "n_estimators": [
+        100,
+        300,
+        500
+      ],
+      "max_depth": [
+        3,
+        4,
+        6
+      ],
+      "learning_rate": [
+        0.001,
+        0.01,
+        0.1
+      ],
+      "subsample": [
+        0.8,
+        1.0
+      ],
+      "colsample_bytree": [
+        0.8,
+        1.0
+      ],
+      "min_child_weight": [
+        1,
+        5
+      ]
+    }
+  }
+}

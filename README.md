@@ -199,8 +199,9 @@ summary tables and writes to `results/tuning_validation/`:
   because it is measured on the folds that selected the parameters;
 - `valores_alem_da_grade.csv`, a check of larger values where tuning chose the largest in
   the grid: `alpha` 300, 1000 and 3000 for Ridge (39 cases) and `depth` 8 for CatBoost
-  (52 cases), on the same folds, with the other parameters fixed. It does not change the
-  selected parameters. Delete the file to run the check again, in about 3 minutes.
+  (52 cases), on the same folds, with the other parameters fixed. Neither brings a
+  consistent gain, so the grid was kept. The script reuses this file: delete it if the
+  tuning is run again, and the check is redone in about 3 minutes.
 
 All of it is validation inside the training year. The MLP appears as `MLP-50` in the
 files, the name used by the other scripts, and as MLP in the figures, because the number

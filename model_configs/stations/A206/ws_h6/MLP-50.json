@@ -1,0 +1,171 @@
+{
+  "model": "MLP-50",
+  "best_params": {
+    "activation": "relu",
+    "alpha": 0.01,
+    "hidden_layer_sizes": [
+      50,
+      50
+    ],
+    "learning_rate_init": 0.001,
+    "solver": "adam"
+  },
+  "summary": {
+    "model": "MLP-50",
+    "best_rmse_cv": 0.7069,
+    "std_rmse_cv": 0.0607,
+    "n_candidates": 72,
+    "cv_folds": 3,
+    "elapsed_seconds": 95.1
+  },
+  "top5_candidates": [
+    {
+      "rank_test_score": 1,
+      "mean_test_score": -0.7068824335602585,
+      "std_test_score": 0.06074460990372591,
+      "mean_train_score": -0.5415879901166097,
+      "std_train_score": 0.008412257510565284,
+      "params": {
+        "activation": "relu",
+        "alpha": 0.01,
+        "hidden_layer_sizes": [
+          50,
+          50
+        ],
+        "learning_rate_init": 0.001,
+        "solver": "adam"
+      }
+    },
+    {
+      "rank_test_score": 2,
+      "mean_test_score": -0.7071509345595905,
+      "std_test_score": 0.06216623732425242,
+      "mean_train_score": -0.5445891796969927,
+      "std_train_score": 0.01005251311895842,
+      "params": {
+        "activation": "relu",
+        "alpha": 0.001,
+        "hidden_layer_sizes": [
+          50,
+          50
+        ],
+        "learning_rate_init": 0.001,
+        "solver": "adam"
+      }
+    },
+    {
+      "rank_test_score": 3,
+      "mean_test_score": -0.7112003101837602,
+      "std_test_score": 0.05716579206447347,
+      "mean_train_score": -0.5437173294919873,
+      "std_train_score": 0.012077871695003873,
+      "params": {
+        "activation": "relu",
+        "alpha": 0.0001,
+        "hidden_layer_sizes": [
+          50,
+          50
+        ],
+        "learning_rate_init": 0.001,
+        "solver": "adam"
+      }
+    },
+    {
+      "rank_test_score": 4,
+      "mean_test_score": -0.7193948439401886,
+      "std_test_score": 0.0850497234138237,
+      "mean_train_score": -0.5325950612745715,
+      "std_train_score": 0.020529514443051844,
+      "params": {
+        "activation": "relu",
+        "alpha": 0.01,
+        "hidden_layer_sizes": [
+          50,
+          50
+        ],
+        "learning_rate_init": 0.01,
+        "solver": "adam"
+      }
+    },
+    {
+      "rank_test_score": 5,
+      "mean_test_score": -0.7233497785414578,
+      "std_test_score": 0.07011981022483284,
+      "mean_train_score": -0.541995162863253,
+      "std_train_score": 0.025590269162566914,
+      "params": {
+        "activation": "relu",
+        "alpha": 0.0001,
+        "hidden_layer_sizes": [
+          50,
+          50
+        ],
+        "learning_rate_init": 0.01,
+        "solver": "adam"
+      }
+    }
+  ],
+  "config": {
+    "horizon": 6,
+    "scoring": "neg_root_mean_squared_error",
+    "train_end": "2024-08-15 17:00:00",
+    "train_samples": 8735,
+    "n_features": 23,
+    "feature_cols": [
+      "Temp. Ins. (C)",
+      "Umi. Ins. (%)",
+      "Pto Orvalho Ins. (C)",
+      "Pressao Ins. (hPa)",
+      "Vel. Vento (m/s)",
+      "wind_sin_10m",
+      "wind_cos_10m",
+      "hour_sin",
+      "hour_cos",
+      "day_sin",
+      "day_cos",
+      "temp_amplitude",
+      "umi_amplitude",
+      "orvalho_amplitude",
+      "pressao_amplitude",
+      "pressao_gradient",
+      "temp_gradient",
+      "Vel. Vento (m/s)_lag1",
+      "Vel. Vento (m/s)_lag2",
+      "Vel. Vento (m/s)_lag3",
+      "Vel. Vento (m/s)_lag4",
+      "Vel. Vento (m/s)_lag5",
+      "Vel. Vento (m/s)_lag6"
+    ],
+    "grid_searched": {
+      "hidden_layer_sizes": [
+        [
+          50
+        ],
+        [
+          100
+        ],
+        [
+          50,
+          50
+        ]
+      ],
+      "activation": [
+        "relu",
+        "tanh"
+      ],
+      "alpha": [
+        0.0001,
+        0.001,
+        0.01
+      ],
+      "learning_rate_init": [
+        0.001,
+        0.01
+      ],
+      "solver": [
+        "adam",
+        "lbfgs"
+      ]
+    }
+  }
+}

@@ -87,11 +87,13 @@ export API_KEY_TABPFN="your_key_here"
 │       ├── _feature_engineering.py  step 1 — feature justification (Figs 5, 6)
 │       ├── _hyperparams_tuning.py   step 2 — GridSearchCV (Table 4)
 │       ├── _train_article.py        step 3 — training and evaluation (Tables 1, 2)
+│       ├── _tuning_summary.py       tuning and validation of the ten stations (after step 3)
 │       └── _analysis_article.py     step 4 — publication figures (Figs 1, 2, 3, S1)
 └── results/
     ├── figures/                     paper figures, PDF (vector) + PNG at 300 dpi
     ├── metrics/                     metric tables behind Tables 1 and 2
-    └── stations/<code>/             metrics per station, written by step 3
+    ├── stations/<code>/             metrics per station, written by step 3
+    └── tuning_validation/           tables and figures from _tuning_summary.py
 ```
 
 Each script under `src/machine_learning/` is a plain Python file annotated with
@@ -179,6 +181,35 @@ the training year, the months being validated have not occurred yet.
 Each TabPFN version has its own files, such as `val_ws_TabPFN-3.5_metrics_comparison.csv`.
 Every API answer is saved in `tabpfn_predictions/` as it arrives, so an interrupted
 run resumes from there and does not spend tokens twice.
+
+#### Tuning and validation summary
+
+```bash
+python src/machine_learning/_tuning_summary.py
+```
+
+Reads the outputs of steps 2 and 3 for the ten stations and both targets, prints the
+summary tables and writes to `results/tuning_validation/`:
+
+- `rmse_validacao.csv` and `parametros_escolhidos.csv`, the validation metrics and the
+  selected hyperparameters of every case;
+- `fig_val_rmse_r2_by_horizon` (mean of the stations), `fig_val_rmse_by_station_ws` and
+  `fig_val_rmse_by_station_raj`, the validation errors of the benchmarks;
+- `fig_val_tuning_gain`, the RMSE reduction over the default parameters. It is optimistic,
+  because it is measured on the folds that selected the parameters;
+- `valores_alem_da_grade.csv`, a check of larger values where tuning chose the largest in
+  the grid: `alpha` 300, 1000 and 3000 for Ridge (39 cases) and `depth` 8 for CatBoost
+  (52 cases), on the same folds, with the other parameters fixed. Neither brings a
+  consistent gain, so the grid was kept. The script reuses this file: delete it if the
+  tuning is run again, and the check is redone in about 3 minutes.
+
+All of it is validation inside the training year. The MLP appears as `MLP-50` in the
+files, the name used by the other scripts, and as MLP in the figures, because the number
+of layers and neurons is now tuned.
+
+The committed results were produced with Python 3.12.3 and the library versions in
+`requirements.txt`. That file does not pin indirect dependencies; `uv.lock` does, and
+step 3 gives identical validation files with it.
 
 ### 4. Publication figures — Figures 1, 2, 3 and S1
 
